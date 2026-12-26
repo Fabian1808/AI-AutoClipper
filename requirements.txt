@@ -1,0 +1,25 @@
+# AI AutoClipper · dependencias de ejecución (Python 3.14, versiones fijadas)
+# Instalar SIEMPRE dentro del entorno virtual del proyecto:
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r requirements.txt
+#
+# Dependencias del sistema (no se instalan con pip):
+#   - FFmpeg y FFprobe 8.x con libx264, aac y (opcional) h264_nvenc
+#   - Ollama en ejecución (por defecto http://127.0.0.1:11434) con un modelo descargado
+#   - Fuente DejaVu Sans para los subtítulos ASS (paquete fonts-dejavu-core en Debian/Ubuntu)
+#
+# Nota sobre OpenCV: las ruedas 5.1.0.95 publicadas en PyPI (la "extra" de scenedetect)
+# NO incluyen cv2.CascadeClassifier ni los haarcascades, así que el seguimiento facial
+# de `rostro`/`auto` nunca detectaba caras. La serie 4.14.0.94 sí los incluye y el
+# código está escrito para esa API; por eso ambas variantes quedan fijadas a 4.14.0.94.
+gradio==6.34.0
+faster-whisper==1.2.1
+ctranslate2==4.9.5
+av==19.1.0
+numpy==2.5.5
+opencv-python==4.14.0.94
+opencv-python-headless==4.14.0.94
+scenedetect==0.7.4
+pydantic==2.14.4
+httpx==0.29.0
+psutil==7.2.2

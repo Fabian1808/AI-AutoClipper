@@ -1,0 +1,34 @@
+# Entorno virtual
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Archivos generados en tiempo de ejecución (se conservan las carpetas con .gitkeep)
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/clips/*
+!storage/clips/.gitkeep
+storage/thumbnails/*
+!storage/thumbnails/.gitkeep
+storage/temp/*
+!storage/temp/.gitkeep
+storage/cache/*
+!storage/cache/.gitkeep
+storage/previews/*
+!storage/previews/.gitkeep
+storage/models/*
+!storage/models/.gitkeep
+storage/*.db
+storage/*.db-*
+storage/*.db-wal
+storage/*.db-shm
+logs/*.log*
+!logs/.gitkeep
+
+# Entorno y temporales
+.env
+*.tmp
+.DS_Store
