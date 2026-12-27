@@ -740,6 +740,33 @@ def render_export_status(job: Job | None) -> str:
     )
 
 
+def exported_clip_duration(clip: Clip) -> float:
+    """Devuelve la duración final real del MP4 exportado leyendo su .metadata.json si existe."""
+    if clip.output_path:
+        meta = Path(clip.output_path).with_suffix(".metadata.json")
+        if meta.is_file():
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8"))
+                value = float(data.get("output_duration") or 0.0)
+                if value > 0:
+                    return value
+            except (OSError, ValueError, TypeError):
+                pass
+    return float(clip.duration or 0.0)
+
+
+def transcript_file_list(job: Job | None) -> list[str]:
+    """Devuelve los archivos descargables (.srt, .txt, .json) de la transcripción completa."""
+    if not job or not job.transcript_path:
+        return []
+    base = Path(job.transcript_path)
+    paths: list[str] = []
+    for candidate in (base.with_suffix(".srt"), base.with_suffix(".txt"), base):
+        if candidate.is_file():
+            paths.append(str(candidate.resolve()))
+    return paths
+
+
 def render_export_gallery(job: Job | None, clips: list[Clip]) -> str:
     if job is None:
         return ""
@@ -757,12 +784,13 @@ def render_export_gallery(job: Job | None, clips: list[Clip]) -> str:
         exists = Path(clip.output_path).is_file() if clip.output_path else False
         file_line = Path(clip.output_path).name if clip.output_path else "—"
         desc = (clip.description or clip.summary or "").strip()
+        final_dur = exported_clip_duration(clip)
         cards.append(
             '<div class="ac-export">'
             f'<div class="ac-thumb">{thumb_html}</div>'
             "<div>"
             f'<div class="ac-export-title">{e(clip.title)}</div>'
-            f'<div class="ac-export-meta">{badge(_tc(clip.duration), "teal")} {badge("1080×1920", "purple")} '
+            f'<div class="ac-export-meta">{badge(_tc(final_dur), "teal")} {badge("1080×1920", "purple")} '
             f'{badge(f"{clip.composite_score:.1f}/10", "gray")} {badge("MP4 + SRT", "green") if exists else badge("Archivo no encontrado", "red")}</div>'
             f'<div class="ac-export-meta" style="margin-top:5px">{e(desc[:150])}{"…" if len(desc) > 150 else ""}</div>'
             f'<div class="ac-export-file">{e(file_line)}</div>'
@@ -805,15 +833,21 @@ def render_export_detail(job: Job | None, clip: Clip | None) -> str:
     if hashtags:
         out.append(f'<div class="ac-desc-box"><strong>Hashtags sugeridos</strong>{e(hashtags)}</div>')
     files_rows = []
+    final_dur = exported_clip_duration(clip)
+    if abs(final_dur - float(clip.duration or 0.0)) > 0.1:
+        files_rows.append(("Duración final", f"{_tc(final_dur)} (recorte original: {_tc(clip.duration)})"))
+    else:
+        files_rows.append(("Duración final", _tc(final_dur)))
+    rendered_files_rows = [f'<dt>{e(k)}</dt><dd>{e(v)}</dd>' for k, v in files_rows]
     for label, path in (("Video MP4", clip.output_path), ("Subtítulos SRT", clip.srt_path), ("Miniatura", clip.thumbnail_path)):
         if path:
             exists = Path(path).is_file()
-            files_rows.append(
+            rendered_files_rows.append(
                 f'<dt>{e(label)}</dt><dd class="ac-path">{e(path)} '
                 f'{"✓" if exists else "✗ (no encontrado)"}</dd>'
             )
-    if files_rows:
-        out.append(f'<dl class="ac-kv" style="margin-top:10px">{"".join(files_rows)}</dl>')
+    if rendered_files_rows:
+        out.append(f'<dl class="ac-kv" style="margin-top:10px">{"".join(rendered_files_rows)}</dl>')
     out.append(
         '<p class="ac-hint">El MP4 es H.264 + AAC en 1080×1920 con los subtítulos incrustados; el SRT y el JSON de metadatos '
         "están en la misma carpeta de exportación.</p>"

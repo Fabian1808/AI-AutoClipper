@@ -10,6 +10,7 @@ from pathlib import Path
 
 from config import (
     PRESETS,
+    PREVIEWS_DIR,
     QUALITY_PROFILES,
     TEMP_DIR,
     THUMBNAILS_DIR,
@@ -173,17 +174,26 @@ def restart_analysis(db: Database, job_id: str) -> Job:
 
 
 def delete_job_everything(db: Database, job_id: str) -> None:
-    """Elimina un trabajo y sus archivos internos (no se expone en la UI principal)."""
+    """Elimina un trabajo y todos sus archivos internos (uploads, previews, temp, exportaciones)."""
     job = db.get_job(job_id)
     if not job:
         return
     clips = db.get_clips(job_id)
     for clip in clips:
-        for path in (clip.output_path, clip.srt_path, clip.thumbnail_path, clip.preview_path):
+        meta_path = Path(clip.output_path).with_suffix(".metadata.json") if clip.output_path else None
+        for path in (clip.output_path, clip.srt_path, clip.thumbnail_path, clip.preview_path, str(meta_path) if meta_path else None):
             if path:
                 Path(path).unlink(missing_ok=True)
+        if clip.output_path:
+            export_dir = Path(clip.output_path).parent
+            if export_dir.name == job_id and export_dir.is_dir():
+                shutil.rmtree(export_dir, ignore_errors=True)
+    if job.export_dir:
+        exp_dir = Path(job.export_dir)
+        if exp_dir.name == job_id and exp_dir.is_dir():
+            shutil.rmtree(exp_dir, ignore_errors=True)
     # Solo se borran directorios propios de la app.
-    for directory in (UPLOADS_DIR / job_id, TEMP_DIR / job_id):
+    for directory in (UPLOADS_DIR / job_id, TEMP_DIR / job_id, PREVIEWS_DIR / job_id):
         if directory.exists():
             shutil.rmtree(directory, ignore_errors=True)
     if job.thumbnail_path:

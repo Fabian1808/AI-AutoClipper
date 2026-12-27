@@ -158,11 +158,7 @@ def detect_hardware(settings: AppSettings) -> HardwareInfo:
 
 
 def effective_transcription_device(settings: AppSettings, hardware: HardwareInfo) -> tuple[str, str]:
-    if not hardware.cuda_available:
+    if not hardware.cuda_available or settings.device == "cpu":
         return "cpu", "int8"
-    if settings.device == "cpu":
-        return "cpu", "int8"
-    compute = "int8" if (settings.whisper_compute_type == "int8" and False) else (
-        "float16" if settings.whisper_compute_type == "auto" else settings.whisper_compute_type
-    )
+    compute = "float16" if settings.whisper_compute_type == "auto" else settings.whisper_compute_type
     return "cuda", compute

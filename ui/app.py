@@ -32,7 +32,7 @@ from services.export_service import (
     update_clip_editor,
 )
 from services.job_queue import JobQueue
-from services.video_service import create_job, restart_analysis
+from services.video_service import create_job, delete_job_everything, restart_analysis
 from ui import renderers as R
 from ui.styles import CSS, FORCE_DARK_JS, build_theme
 
@@ -247,7 +247,7 @@ def _compute_tick(db: Database, hw_box: list, current_job: str | None, seen: dic
         seen["exp_sig"] = exp_sig
         seen["exp_job"] = job.id
         exp_choices = [
-            (f"Clip {c.idx + 1}: {c.title[:52]} · {format_seconds(c.duration)}", c.id) for c in exported
+            (f"Clip {c.idx + 1}: {c.title[:52]} · {format_seconds(R.exported_clip_duration(c))}", c.id) for c in exported
         ]
         chosen = seen.get("exp_chosen")
         if chosen not in {c.id for c in exported}:
@@ -384,7 +384,11 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                     goto_exports_btn = gr.Button("Ir a Exportaciones", elem_classes=["ac-ghost"])
                     retry_btn = gr.Button("Reintentar análisis", visible=False)
                     cancel_btn = gr.Button("Cancelar trabajo", interactive=False, elem_classes=["ac-danger"])
+                    delete_job_btn = gr.Button("Eliminar proyecto", elem_classes=["ac-danger"])
                 with gr.Accordion("Transcripción completa (Faster-Whisper con timestamps por palabra)", open=False):
+                    with gr.Row():
+                        transcript_dl_btn = gr.Button("Preparar archivos descargables (.srt / .txt / .json)", elem_classes=["ac-ghost"], size="sm")
+                    transcript_files = gr.File(label="Transcripción completa para descargar", file_count="multiple", interactive=False)
                     transcript_html = gr.HTML(R.render_transcript(None))
 
             # ================================================================ EDITOR
@@ -722,6 +726,45 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
             return gr.Tabs(selected="exports")
 
         goto_exports_btn.click(fn=on_goto_exports, inputs=None, outputs=[tabs], queue=False, show_progress="hidden")
+
+        def on_delete_job(job_id):
+            skip = (gr.skip(), gr.skip(), *tuple(gr.skip() for _ in range(len(TICK_NAMES) + 1)))
+            if not job_id:
+                gr.Warning("No hay ningún proyecto abierto para eliminar.")
+                return skip
+            job = db.get_job(job_id)
+            if not job:
+                gr.Warning("El proyecto ya no existe.")
+                return skip
+            if job.status in PROCESSING:
+                gr.Warning("Este proyecto tiene una tarea en curso; cancélala o espera a que termine antes de eliminarlo.")
+                return skip
+            try:
+                delete_job_everything(db, job_id)
+            except AutoClipperError as exc:
+                gr.Warning(str(exc))
+                return skip
+            except Exception as exc:
+                logger.exception("Error eliminando proyecto")
+                gr.Warning(f"Error inesperado al eliminar el proyecto: {exc}")
+                return skip
+            gr.Info(f"Proyecto «{job.filename}» y sus archivos eliminados.")
+            values = _compute_tick(db, hw_box, None, {})
+            return (gr.Tabs(selected="dashboard"), None, *values)
+
+        delete_job_btn.click(fn=on_delete_job, inputs=[current_job], outputs=[tabs, current_job, *tick_outputs], show_progress="hidden")
+
+        def on_prepare_transcript_files(job_id):
+            if not job_id:
+                gr.Warning("Abre un proyecto primero.")
+                return gr.update(value=[])
+            job = db.get_job(job_id)
+            files = R.transcript_file_list(job)
+            if not files:
+                gr.Info("Este proyecto todavía no tiene archivos de transcripción disponibles.")
+            return gr.update(value=files)
+
+        transcript_dl_btn.click(fn=on_prepare_transcript_files, inputs=[current_job], outputs=[transcript_files], show_progress="hidden")
 
         # ---- editor
         def on_goto_editor(job_id, clip_state):

@@ -32,3 +32,4 @@ logs/*.log*
 .env
 *.tmp
 .DS_Store
+.codegraph/

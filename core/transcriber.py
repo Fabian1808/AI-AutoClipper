@@ -12,6 +12,7 @@ from typing import Any
 
 from config import MODELS_DIR
 from core.errors import JobCancelled, TranscriptionError
+from core.subtitle_utils import format_srt_time
 
 logger = logging.getLogger(__name__)
 
@@ -298,14 +299,6 @@ def transcribe_audio(
                     pass
                 gc.collect()
     raise TranscriptionError(f"No se pudo transcribir el audio: {last_error}")
-
-
-def format_srt_time(seconds: float) -> str:
-    millis = int(round(max(0.0, float(seconds)) * 1000))
-    hours, rem = divmod(millis, 3_600_000)
-    minutes, rem = divmod(rem, 60_000)
-    secs, ms = divmod(rem, 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
 
 def transcript_to_srt(transcript: dict[str, Any]) -> str:

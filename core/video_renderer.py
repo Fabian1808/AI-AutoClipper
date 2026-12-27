@@ -146,8 +146,17 @@ def _build_filter_script(
     for index, (range_start, range_end) in enumerate(ranges):
         rel_start = max(0.0, range_start - seek_start)
         rel_end = max(rel_start + 0.02, range_end - seek_start)
+        seg_dur = rel_end - rel_start
         lines.append(f"[0:v]trim=start={rel_start:.3f}:end={rel_end:.3f},setpts=PTS-STARTPTS[v{index}]")
-        lines.append(f"[0:a]atrim=start={rel_start:.3f}:end={rel_end:.3f},asetpts=PTS-STARTPTS[a{index}]")
+        if len(ranges) > 1 and seg_dur > 0.08:
+            fade = min(0.03, seg_dur * 0.25)
+            fade_out_start = max(0.0, seg_dur - fade)
+            lines.append(
+                f"[0:a]atrim=start={rel_start:.3f}:end={rel_end:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d={fade:.3f},afade=t=out:st={fade_out_start:.3f}:d={fade:.3f}[a{index}]"
+            )
+        else:
+            lines.append(f"[0:a]atrim=start={rel_start:.3f}:end={rel_end:.3f},asetpts=PTS-STARTPTS[a{index}]")
     if len(ranges) == 1:
         vbase, abase = "v0", "a0"
     else:
