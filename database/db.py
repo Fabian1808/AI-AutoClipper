@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     video_hash TEXT NOT NULL,
     signature TEXT NOT NULL,
     filename TEXT NOT NULL,
+    video_title TEXT NOT NULL DEFAULT '',
     stored_path TEXT NOT NULL,
     thumbnail_path TEXT,
     duration_seconds REAL NOT NULL DEFAULT 0,
@@ -74,6 +75,8 @@ CREATE TABLE IF NOT EXISTS clips (
     scores TEXT NOT NULL DEFAULT '{}',
     composite_score REAL NOT NULL DEFAULT 0,
     selected INTEGER NOT NULL DEFAULT 1,
+    show_title INTEGER NOT NULL DEFAULT 1,
+    title_source TEXT NOT NULL DEFAULT 'video',
     template TEXT NOT NULL DEFAULT 'moderno',
     framing_mode TEXT NOT NULL DEFAULT 'auto',
     zoom INTEGER NOT NULL DEFAULT 0,
@@ -98,7 +101,7 @@ CREATE TABLE IF NOT EXISTS settings (
 """
 
 JOB_COLUMNS = {
-    "video_hash", "signature", "filename", "stored_path", "thumbnail_path", "duration_seconds", "width", "height",
+    "video_hash", "signature", "filename", "video_title", "stored_path", "thumbnail_path", "duration_seconds", "width", "height",
     "fps", "size_bytes", "video_codec", "audio_codec", "has_audio", "preset", "min_duration", "max_duration",
     "clip_count", "whisper_model", "ollama_model", "language", "output_quality", "device", "use_scene_detection",
     "detected_language", "language_probability", "transcript_path", "analysis_path", "export_dir", "analysis_engine",
@@ -106,13 +109,13 @@ JOB_COLUMNS = {
 }
 CLIP_COLUMNS = {
     "idx", "start", "end", "duration", "title", "description", "hook", "summary", "category", "keywords", "scores",
-    "composite_score", "selected", "template", "framing_mode", "zoom", "remove_silences", "words_per_caption",
+    "composite_score", "selected", "show_title", "title_source", "template", "framing_mode", "zoom", "remove_silences", "words_per_caption",
     "status", "preview_path", "output_path", "srt_path", "thumbnail_path", "export_error", "updated_at",
 }
 JSON_JOB_FIELDS = {"timings"}
 BOOL_JOB_FIELDS = {"has_audio", "use_scene_detection", "cancel_requested"}
 JSON_CLIP_FIELDS = {"keywords", "scores"}
-BOOL_CLIP_FIELDS = {"selected", "zoom", "remove_silences"}
+BOOL_CLIP_FIELDS = {"selected", "show_title", "zoom", "remove_silences"}
 
 
 def now_iso() -> str:
@@ -145,6 +148,22 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            self._ensure_columns(conn, "jobs", {"video_title": "TEXT NOT NULL DEFAULT ''"})
+            self._ensure_columns(
+                conn,
+                "clips",
+                {
+                    "show_title": "INTEGER NOT NULL DEFAULT 1",
+                    "title_source": "TEXT NOT NULL DEFAULT 'video'",
+                },
+            )
+
+    @staticmethod
+    def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     # ------------------------------------------------------------------ settings
     def get_settings(self) -> AppSettings:

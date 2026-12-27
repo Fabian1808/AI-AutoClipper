@@ -806,12 +806,17 @@ def test_real_http_ui_flow_open_edit_export_and_delete(db, tmp_path, monkeypatch
         assert bool(editor[7]) is False and bool(editor[8]) is True
 
         # 5) Guardar cambios desde el editor (los tiempos se ajustan a palabras completas).
-        saved = client.predict("Clip editado desde la UI", 0.25, 5.9, "moderno", "centro", 4, True, False, api_name="/on_save_clip")
+        saved = client.predict(
+            "Clip editado desde la UI", 0.25, 5.9, "moderno", "centro", 4, True, False,
+            "Video original de prueba", True, "both", api_name="/on_save_clip",
+        )
         assert "Clip actualizado." in plain(saved[0])
         edited = db.get_clip(clip1.id)
         assert edited.title == "Clip editado desde la UI"
         assert edited.template == "moderno" and edited.framing_mode == "centro" and edited.zoom is True
         assert edited.remove_silences is False and edited.words_per_caption == 4
+        assert edited.show_title is True and edited.title_source == "both"
+        assert db.get_job(job.id).video_title == "Video original de prueba"
         assert 0.0 <= edited.start < 0.6 and 5.5 <= edited.end <= 6.3
 
         # 6) Exportar el clip desde la UI: se encola en la cola real y se renderiza en 1080×1920.

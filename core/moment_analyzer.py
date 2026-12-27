@@ -16,13 +16,15 @@ from ai.clip_ranker import (
 from ai.ollama_client import OllamaClient
 from ai.prompt_engine import (
     build_analysis_prompts,
-    build_metadata_prompts,
     build_chunks,
+    build_metadata_prompts,
+    build_video_title_prompts,
     requested_candidates_for_chunk,
 )
 from ai.response_validator import (
     ClipMetadataResponse,
     RawClipResponse,
+    VideoTitleResponse,
     valid_candidates_from_response,
 )
 from config import Preset, get_preset
@@ -109,6 +111,7 @@ class MomentAnalyzer:
         clip_count: int,
         scene_cuts: list[float] | None = None,
         audio_language: str = "auto",
+        video_title: str = "",
         progress_cb: Callable[[float, str], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> AnalysisOutcome:
@@ -159,9 +162,14 @@ class MomentAnalyzer:
                 clip_count=clip_count,
                 requested=requested,
                 audio_language=audio_language,
+                video_title=video_title,
             )
 
             def validator(response: RawClipResponse, chunk=chunk) -> RawClipResponse:
+                if not response.clips:
+                    # El prompt autoriza {"clips": []} cuando un tramo no aporta buenos momentos;
+                    # aceptarlo evita gastar 3 reintentos innecesarios por tramo vacío.
+                    return response
                 valid, notes = valid_candidates_from_response(response, video_duration, min_seconds=4.0)
                 inside = []
                 for candidate in valid:
@@ -250,6 +258,59 @@ class MomentAnalyzer:
         return AnalysisOutcome(selected, f"ollama:{self.ollama.model}", diagnostics, chunk_errors)
 
 
+def _sample_transcript_excerpt(transcript: dict[str, Any], max_chars: int = 2600) -> str:
+    """Toma el inicio y muestras repartidas del video para resumir el tema general."""
+    segments = [
+        " ".join(str(s.get("text") or "").split())
+        for s in (transcript.get("segments") or [])
+        if str(s.get("text") or "").strip()
+    ]
+    if not segments:
+        return ""
+    opening = segments[:18]
+    chosen: list[str] = list(opening)
+    remaining = segments[18:]
+    if remaining:
+        step = max(1, len(remaining) // 16)
+        chosen.extend(remaining[::step][:16])
+    parts: list[str] = []
+    total = 0
+    for line in chosen:
+        if total + len(line) + 1 > max_chars:
+            break
+        parts.append(line)
+        total += len(line) + 1
+    return "\n".join(parts)
+
+
+def generate_video_title(
+    ollama: OllamaClient,
+    *,
+    transcript: dict[str, Any],
+    video_duration: float,
+    audio_language: str,
+    filename: str = "",
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    excerpt = _sample_transcript_excerpt(transcript)
+    if not excerpt:
+        return ""
+    system_prompt, user_prompt = build_video_title_prompts(
+        excerpt=excerpt,
+        video_duration=video_duration,
+        audio_language=audio_language,
+        filename=filename,
+    )
+    response, _ = ollama.generate_json(
+        system_prompt,
+        user_prompt,
+        VideoTitleResponse,
+        cancel_check=cancel_check,
+        context_label="título del video original",
+    )
+    return response.title.strip().rstrip(".")
+
+
 def regenerate_clip_metadata(
     ollama: OllamaClient,
     *,
@@ -260,6 +321,7 @@ def regenerate_clip_metadata(
     preset_key: str,
     audio_language: str,
     video_duration: float,
+    video_title: str = "",
 ) -> ClipMetadataResponse:
     words = collect_words(transcript, video_duration)
     fragment = _transcript_text_for_range(words, clip_start, clip_end)
@@ -272,6 +334,7 @@ def regenerate_clip_metadata(
         preset=preset,
         duration=clip_end - clip_start,
         audio_language=audio_language,
+        video_title=video_title,
     )
     response, _ = ollama.generate_json(
         system_prompt,

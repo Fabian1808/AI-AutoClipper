@@ -57,6 +57,7 @@ TICK_NAMES = [
 EDITOR_FIELD_NAMES = [
     "clip_dd", "edit_title", "edit_start", "edit_end", "edit_template", "edit_framing", "edit_words",
     "edit_zoom", "edit_remove_silences", "editor_info_html", "preview_video", "preview_msg", "current_clip",
+    "edit_video_title", "edit_show_title", "edit_title_source",
 ]
 PROCESSING = {"queued", "analyzing", "export_queued", "exporting"}
 EXPORTING = {"export_queued", "exporting"}
@@ -97,7 +98,11 @@ def _editor_choices(clips: list[Clip]) -> list[tuple[str, str]]:
 def _editor_sig(job: Job | None, clips: list[Clip]) -> str:
     if job is None:
         return "none"
-    return f"{job.id}|" + ",".join(f"{c.id}:{c.updated_at}:{c.status}" for c in clips)
+    return (
+        f"{job.id}|"
+        + ",".join(f"{c.id}:{c.updated_at}:{c.status}:{int(c.show_title)}:{c.title_source}" for c in clips)
+        + f"|{job.video_title}"
+    )
 
 
 def _editor_view(job: Job | None, clips: list[Clip], *, preferred: str | None = None, fallback: str | None = None) -> tuple:
@@ -111,10 +116,12 @@ def _editor_view(job: Job | None, clips: list[Clip], *, preferred: str | None = 
     elif clips:
         clip = clips[0]
     choices = _editor_choices(clips) if job is not None else []
+    video_title = job.video_title if job is not None else ""
     if clip is None:
         return (
             gr.update(choices=choices, value=None), "", 0.0, 0.0, "moderno", "auto", 5, False, True,
             R.render_editor_info(job, None), None, "", None,
+            video_title, True, "video",
         )
     preview = clip.preview_path if clip.preview_path and Path(clip.preview_path).is_file() else None
     return (
@@ -122,6 +129,7 @@ def _editor_view(job: Job | None, clips: list[Clip], *, preferred: str | None = 
         clip.title, float(clip.start), float(clip.end), clip.template, clip.framing_mode,
         int(clip.words_per_caption), bool(clip.zoom), bool(clip.remove_silences),
         R.render_editor_info(job, clip), preview, "", clip.id,
+        video_title, bool(clip.show_title), clip.title_source or "video",
     )
 
 
@@ -335,6 +343,11 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                             with gr.Row():
                                 min_dur = gr.Slider(15, 90, value=30, step=1, label="Duración mínima (s)")
                                 max_dur = gr.Slider(15, 90, value=60, step=1, label="Duración máxima (s)")
+                            video_title_input = gr.Textbox(
+                                label="Título del video original (aparecerá centrado en los clips)",
+                                max_length=80,
+                                placeholder="Opcional: ej. Sobrevive en un supermercado por $1M (si lo dejas vacío, se detecta o genera con IA)",
+                            )
                             with gr.Row():
                                 clip_count = gr.Slider(1, 8, value=3, step=1, label="Cantidad de clips")
                                 language_dd = gr.Dropdown(
@@ -397,6 +410,22 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                                 "La exportación final se hace en 1080×1920 desde la pestaña Exportaciones.</p></div></div>"
                             )
                             edit_title = gr.Textbox(label="Título del clip", max_length=100, placeholder="Título atractivo y breve")
+                            edit_video_title = gr.Textbox(
+                                label="Título del video original (se centra en la parte superior del clip)",
+                                max_length=80,
+                                placeholder="Ej. Sobrevive en un supermercado por $1M",
+                            )
+                            with gr.Row():
+                                edit_show_title = gr.Checkbox(label="Mostrar título centrado en el video", value=True)
+                                edit_title_source = gr.Dropdown(
+                                    choices=[
+                                        ("Título del video original", "video"),
+                                        ("Título del clip", "clip"),
+                                        ("Ambos (video original + subtítulo del clip)", "both"),
+                                    ],
+                                    value="video",
+                                    label="Texto del título en pantalla",
+                                )
                             with gr.Row():
                                 edit_start = gr.Number(label="Inicio en el video (s)", minimum=0, precision=2, step=0.1)
                                 edit_end = gr.Number(label="Fin en el video (s)", minimum=0, precision=2, step=0.1)
@@ -555,6 +584,7 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
         editor_field_outputs = [
             clip_dd, edit_title, edit_start, edit_end, edit_template, edit_framing, edit_words,
             edit_zoom, edit_remove_silences, editor_info_html, preview_video, preview_msg, current_clip,
+            edit_video_title, edit_show_title, edit_title_source,
         ]
 
         # ---- timer
@@ -606,7 +636,7 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
         preset_dd.change(fn=on_preset_change, inputs=[preset_dd], outputs=[preset_preview_html], show_progress="hidden")
 
         def on_create_job(
-            file_path, preset, min_d, max_d, count, language, quality, whisper, device, ollama_model, seen
+            file_path, preset, min_d, max_d, count, language, quality, whisper, device, ollama_model, seen, video_title=""
         ):
             skip_all = tuple(gr.skip() for _ in range(3 + len(TICK_NAMES) + 1))
             try:
@@ -618,6 +648,7 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                     preset=preset, min_duration=float(min_d), max_duration=float(max_d), clip_count=int(count),
                     whisper_model=whisper, ollama_model=(ollama_model or "").strip(), language=language,
                     output_quality=quality, device=device, use_scene_detection=db.get_settings().scene_detection,
+                    video_title=(video_title or "").strip(),
                 )
                 job, duplicated = create_job(db, str(file_path), options, db.get_settings())
                 if not duplicated:
@@ -644,7 +675,7 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
 
         create_btn.click(
             fn=on_create_job,
-            inputs=[video_file, preset_dd, min_dur, max_dur, clip_count, language_dd, quality_dd, whisper_dd, device_radio, ollama_model_dd, seen_state],
+            inputs=[video_file, preset_dd, min_dur, max_dur, clip_count, language_dd, quality_dd, whisper_dd, device_radio, ollama_model_dd, seen_state, video_title_input],
             outputs=[tabs, current_job, create_msg, *tick_outputs],
         )
 
@@ -752,7 +783,7 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                                outputs=[*editor_field_outputs, editor_sig_state], show_progress="hidden")
 
         def on_clip_selected(clip_id, job_id):
-            skips = tuple(gr.skip() for _ in range(12))
+            skips = tuple(gr.skip() for _ in range(15))
             if not clip_id or not job_id:
                 return skips
             clip = db.get_clip(clip_id)
@@ -764,23 +795,29 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                 clip.title, float(clip.start), float(clip.end), clip.template, clip.framing_mode,
                 int(clip.words_per_caption), bool(clip.zoom), bool(clip.remove_silences),
                 R.render_editor_info(job, clip), preview, "", clip.id,
+                job.video_title, bool(clip.show_title), clip.title_source or "video",
             )
 
         clip_dd.change(
             fn=on_clip_selected, inputs=[clip_dd, current_job],
             outputs=[edit_title, edit_start, edit_end, edit_template, edit_framing, edit_words,
-                     edit_zoom, edit_remove_silences, editor_info_html, preview_video, preview_msg, current_clip],
+                     edit_zoom, edit_remove_silences, editor_info_html, preview_video, preview_msg, current_clip,
+                     edit_video_title, edit_show_title, edit_title_source],
             show_progress="hidden",
         )
 
-        def _save_from_inputs(job_id, clip_id, title, start, end, template, framing, words, zoom, remove_silences):
+        def _save_from_inputs(
+            job_id, clip_id, title, start, end, template, framing, words, zoom, remove_silences,
+            video_title=None, show_title=True, title_source="video",
+        ):
             try:
                 if not job_id or not clip_id:
                     raise AutoClipperError("Selecciona un clip del proyecto antes de guardar.")
                 clip = update_clip_editor(
                     db, clip_id, title=title or "", start=float(start or 0.0), end=float(end or 0.0),
                     template=template, framing_mode=framing, zoom=bool(zoom), remove_silences=bool(remove_silences),
-                    words_per_caption=int(words),
+                    words_per_caption=int(words), show_title=bool(show_title), title_source=title_source,
+                    video_title=video_title,
                 )
                 return clip, ""
             except AutoClipperError as exc:
@@ -790,7 +827,8 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                 return None, f"Error inesperado al guardar: {exc}"
 
         clip_edit_inputs = [current_job, current_clip, edit_title, edit_start, edit_end, edit_template,
-                            edit_framing, edit_words, edit_zoom, edit_remove_silences]
+                            edit_framing, edit_words, edit_zoom, edit_remove_silences,
+                            edit_video_title, edit_show_title, edit_title_source]
 
         def on_save_clip(*args):
             clip, error = _save_from_inputs(*args)

@@ -32,6 +32,40 @@ class VideoInfo(BaseModel):
     bit_rate: int = 0
     orientation: str = "horizontal"
     container: str = ""
+    meta_title: str = ""
+
+
+GENERIC_VIDEO_NAMES = {
+    "video", "videoplayback", "download", "output", "input", "clip", "temp", "movie",
+    "recording", "screenrecording", "screen", "export", "final", "original", "untitled",
+    "sin titulo", "nuevo", "media", "file", "archivo", "vid", "mp4",
+}
+
+
+def derive_video_title(filename: str, meta_title: str = "", max_length: int = 80) -> str:
+    """Extrae un título legible desde metadata del contenedor o nombre de archivo.
+
+    Devuelve cadena vacía si el nombre es genérico (ej. `videoplayback.mp4`) para
+    que el pipeline pueda generar un título con IA a partir de la transcripción.
+    """
+    candidates = [meta_title or "", Path(filename or "").stem]
+    for raw in candidates:
+        cleaned = re.sub(r"[_\-.]+", " ", str(raw))
+        cleaned = " ".join(cleaned.replace('"', "").split()).strip()
+        if len(cleaned) < 4:
+            continue
+        low = cleaned.lower()
+        low_no_digits = re.sub(r"[\s0-9]+", "", low)
+        if low in GENERIC_VIDEO_NAMES or low_no_digits in GENERIC_VIDEO_NAMES:
+            continue
+        if re.fullmatch(r"[0-9a-f\s]+", low) or re.fullmatch(r"[\d\s]+", low):
+            continue
+        if re.fullmatch(r"(?:vid|img|mov|dsc|pxl|rec|clip)\s*\d.*", low):
+            continue
+        if len(cleaned) > max_length:
+            cleaned = cleaned[: max_length - 1].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+        return cleaned
+    return ""
 
 
 def _run(cmd: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
@@ -144,6 +178,14 @@ def validate_video(path: str | Path, max_upload_mb: int | None = None) -> VideoI
     except (TypeError, ValueError):
         bit_rate = 0
 
+    tags = fmt.get("tags") or {}
+    meta_title = ""
+    if isinstance(tags, dict):
+        for key, value in tags.items():
+            if str(key).lower() == "title" and value:
+                meta_title = str(value).strip()[:120]
+                break
+
     return VideoInfo(
         path=str(path.resolve()),
         filename=path.name,
@@ -158,6 +200,7 @@ def validate_video(path: str | Path, max_upload_mb: int | None = None) -> VideoI
         bit_rate=bit_rate,
         orientation=orientation,
         container=str(fmt.get("format_name") or ""),
+        meta_title=meta_title,
     )
 
 

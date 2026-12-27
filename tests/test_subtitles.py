@@ -19,9 +19,13 @@ from core.subtitle_generator import (
     build_ass,
     build_cues,
     build_srt,
+    compute_title_y,
     generate_subtitles,
     normalize_keyword_set,
+    resolve_overlay_title,
+    wrap_title_lines,
 )
+from core.video_loader import derive_video_title
 
 from conftest import make_transcript
 
@@ -322,3 +326,50 @@ def test_presets_change_real_selection_and_edit_parameters():
         assert get_preset(preset.key) is preset
     assert get_preset("desconocido").key == "general"
     assert get_preset(None).key == "general"
+
+
+def test_derive_video_title_filters_generic_filenames_and_uses_metadata():
+    assert derive_video_title("videoplayback.mp4") == ""
+    assert derive_video_title("download_123.mp4") == ""
+    assert derive_video_title("VID_20261226_123456.mp4") == ""
+    assert derive_video_title("1234567890.mp4") == ""
+    assert derive_video_title("videoplayback.mp4", meta_title="Reto de 30 días en un supermercado") == (
+        "Reto de 30 días en un supermercado"
+    )
+    assert derive_video_title("como_aprender_python-rapido.mp4") == "como aprender python rapido"
+
+
+def test_title_wrapping_resolution_and_ass_centering():
+    assert wrap_title_lines("") == []
+    lines = wrap_title_lines("Sobrevive en un supermercado por un millón de dólares", max_chars=24, max_lines=3)
+    assert 2 <= len(lines) <= 3
+    assert all(len(line) <= 28 for line in lines)
+
+    assert resolve_overlay_title("Video Grande", "Momento 1", "video") == ("Video Grande", "")
+    assert resolve_overlay_title("Video Grande", "Momento 1", "clip") == ("Momento 1", "")
+    assert resolve_overlay_title("Video Grande", "Momento 1", "both") == ("Video Grande", "Momento 1")
+    assert resolve_overlay_title("", "Momento 1", "video") == ("Momento 1", "")
+
+    # 16:9 blur: foreground top = (1920 - 608)/2 = 656 -> título centrado en la banda superior.
+    y_blur = compute_title_y("blur", 1920, 1080)
+    assert 300 <= y_blur <= 500
+    assert compute_title_y("rostro", 1920, 1080) == 250
+    assert compute_title_y("vertical", 1080, 1920) == 250
+
+    words = [TimedWord(start=0.0, end=0.5, text="Hola", space_before=False), TimedWord(start=0.5, end=1.0, text="mundo", space_before=True)]
+    template = SUBTITLE_TEMPLATES["moderno"]
+    cues = build_cues(words, template)
+    ass = build_ass(
+        cues,
+        template,
+        title_text="Reto en el supermercado por $1M",
+        title_subtitle="Día 1",
+        title_y=y_blur,
+        output_duration=10.0,
+    )
+    assert "Style: Title," in ass
+    assert "Style: TitleSub," in ass
+    assert rf"\an5\pos(540,{y_blur})" in ass
+    # Capa activa no debe duplicar la caja oscura en BorderStyle=3.
+    active_lines = [line for line in ass.splitlines() if line.startswith("Dialogue: 2,")]
+    assert active_lines and all(r"\3a&HFF&\4a&HFF&" in line for line in active_lines)

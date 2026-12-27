@@ -218,3 +218,35 @@ def test_delete_clip_returns_removed_clip(db: Database):
     assert removed is not None and removed.id == "c1"
     assert db.get_clip("c1") is None
     assert db.delete_clip("c1") is None
+
+
+def test_legacy_database_migrates_title_columns(tmp_path: Path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY, video_hash TEXT NOT NULL, signature TEXT NOT NULL,
+            filename TEXT NOT NULL, stored_path TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE clips (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
+            start REAL NOT NULL, end REAL NOT NULL, duration REAL NOT NULL DEFAULT 0,
+            title TEXT NOT NULL DEFAULT 'Clip', status TEXT NOT NULL DEFAULT 'candidate',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        INSERT INTO jobs(id, video_hash, signature, filename, stored_path, created_at, updated_at)
+        VALUES('legacy1', 'h', 's', 'old.mp4', '/tmp/old.mp4', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+        INSERT INTO clips(id, job_id, idx, start, end, duration, title, created_at, updated_at)
+        VALUES('clegacy1', 'legacy1', 0, 0, 10, 10, 'Clip viejo', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+    """)
+    conn.commit()
+    conn.close()
+
+    migrated = Database(db_path)
+    job = migrated.get_job("legacy1")
+    clip = migrated.get_clip("clegacy1")
+    assert job is not None and job.video_title == ""
+    assert clip is not None and clip.show_title is True and clip.title_source == "video"

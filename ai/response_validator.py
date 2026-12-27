@@ -159,6 +159,19 @@ class ClipMetadataResponse(BaseModel):
         return self
 
 
+class VideoTitleResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=180)
+
+    @model_validator(mode="after")
+    def _clean(self) -> "VideoTitleResponse":
+        self.title = " ".join(self.title.replace('"', "").split())[:80]
+        if not self.title:
+            raise ValueError("título vacío")
+        return self
+
+
 def parse_json_object(text: str) -> dict[str, Any]:
     """Extrae un objeto JSON aunque el modelo lo envuelva en texto o bloques Markdown."""
     if not isinstance(text, str) or not text.strip():

@@ -24,7 +24,7 @@ from core.frame_planner import (
     target_crop_width,
 )
 from core.moment_analyzer import collect_words
-from core.subtitle_generator import generate_subtitles
+from core.subtitle_generator import compute_title_y, generate_subtitles, resolve_overlay_title
 from core.utils import clamp, format_seconds
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,9 @@ class RenderRequest(BaseModel):
     start: float
     end: float
     title: str = ""
+    video_title: str = ""
+    show_title: bool = True
+    title_source: str = "video"
     keywords: list[str] = Field(default_factory=list)
     template: str = "moderno"
     framing_mode: str = "auto"
@@ -322,19 +325,6 @@ def render_clip(
     )
     if edit_plan.output_duration < 1.0:
         raise RenderingError("El clip quedaría demasiado corto tras eliminar silencios.")
-    try:
-        subtitle_info = generate_subtitles(
-            req.transcript,
-            keep_ranges=edit_plan.keep_ranges,
-            video_duration=req.video_duration,
-            keywords=req.keywords,
-            template_key=req.template,
-            max_words=req.words_per_caption,
-            ass_path=ass_path,
-            srt_path=srt_path,
-        )
-    except ValueError as exc:
-        raise RenderingError(str(exc)) from exc
 
     # ---------------------------------------------------------------- encuadre
     source_aspect = req.source_width / max(1, req.source_height)
@@ -378,6 +368,28 @@ def render_clip(
     else:
         framing_used = "blur"
     check_cancel()
+
+    # ----------------------------------------------------- subtítulos y título
+    overlay_title, overlay_subtitle = ("", "")
+    if req.show_title:
+        overlay_title, overlay_subtitle = resolve_overlay_title(req.video_title, req.title, req.title_source)
+    title_y = compute_title_y(framing_used, req.source_width, req.source_height)
+    try:
+        subtitle_info = generate_subtitles(
+            req.transcript,
+            keep_ranges=edit_plan.keep_ranges,
+            video_duration=req.video_duration,
+            keywords=req.keywords,
+            template_key=req.template,
+            max_words=req.words_per_caption,
+            ass_path=ass_path,
+            srt_path=srt_path,
+            title_text=overlay_title,
+            title_subtitle=overlay_subtitle,
+            title_y=title_y,
+        )
+    except ValueError as exc:
+        raise RenderingError(str(exc)) from exc
 
     # ---------------------------------------------------------------- FFmpeg
     filter_script, seek_start = _build_filter_script(

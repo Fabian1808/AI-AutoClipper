@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ai.response_validator import CandidateScores, ClipMetadataResponse, RawCandidate, RawClipResponse
+from ai.response_validator import CandidateScores, ClipMetadataResponse, RawCandidate, RawClipResponse, VideoTitleResponse
 from config import AppSettings
 from core.errors import AnalysisError, AutoClipperError, JobCancelled
 from core.moment_analyzer import collect_words
@@ -77,6 +77,8 @@ class FakeOllamaClient:
                 title="Título regenerado", description="Descripción regenerada con #etiqueta",
                 hook="Gancho regenerado", keywords=["clave", "método"],
             )
+        elif response_model is VideoTitleResponse:
+            response = response_model(title="Título general del video")
         else:  # pragma: no cover
             raise AssertionError(f"Modelo de respuesta inesperado: {response_model}")
         if post_validator is not None:

@@ -182,18 +182,172 @@ def _base_event_text(cue: CaptionCue, template: SubtitleTemplate, keywords: set[
 def _active_event_text(cue: CaptionCue, template: SubtitleTemplate, active_index: int) -> str:
     """Texto completo de la tarjeta con solo la palabra activa visible (capa superior)."""
     accent6 = template.accent[-6:]
+    # En estilos con caja (BorderStyle=3), ocultar el borde/caja en la capa activa
+    # evita que el fondo semitransparente se oscurezca doblemente bajo la palabra activa.
+    box_override = "\\3a&HFF&\\4a&HFF&" if template.border_style == 3 else ""
     parts: list[str] = []
     for index, word in enumerate(cue.words):
         display = _ass_escape(_word_text(word.text, template.uppercase))
         prefix = " " if index > 0 and word.space_before else ""
         if index == active_index:
-            parts.append(f"{prefix}{{\\alpha&H00&\\c&H{accent6}&}}{display}{{\\alpha&HFF&}}")
+            parts.append(f"{prefix}{{\\alpha&H00&{box_override}\\c&H{accent6}&}}{display}{{\\alpha&HFF&{box_override}}}")
         else:
-            parts.append(f"{prefix}{{\\alpha&HFF&}}{display}{{\\alpha&HFF&}}")
+            parts.append(f"{prefix}{{\\alpha&HFF&{box_override}}}{display}{{\\alpha&HFF&{box_override}}}")
     return "".join(parts)
 
 
-def build_ass(cues: list[CaptionCue], template: SubtitleTemplate, keywords: set[str] | None = None) -> str:
+def wrap_title_lines(text: str, *, max_chars: int = 24, max_lines: int = 3) -> list[str]:
+    """Divide un título en líneas equilibradas para centrarlo sobre el video vertical."""
+    clean = " ".join((text or "").replace("\n", " ").split()).strip()
+    if not clean:
+        return []
+    words = clean.split()
+    if len(clean) <= max_chars or len(words) == 1:
+        return [clean]
+    # Probar cuántas líneas hacen falta (2 o 3) repartiendo de forma equilibrada.
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip() if current else word
+        if current and len(candidate) > max_chars:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    # Si se pasó de max_lines, compactar en la última línea con elipsis si es muy larga.
+    if len(lines) > max_lines:
+        kept = lines[: max_lines - 1]
+        tail = " ".join(lines[max_lines - 1 :])
+        if len(tail) > max_chars + 4:
+            tail = tail[: max_chars + 1].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+        kept.append(tail)
+        lines = kept
+    # Equilibrar 2 líneas cuando la segunda quedó muy corta (ej. una sola palabra).
+    if len(lines) == 2 and len(words) >= 3:
+        best_split = None
+        best_diff = abs(len(lines[0]) - len(lines[1]))
+        for idx in range(1, len(words)):
+            left = " ".join(words[:idx])
+            right = " ".join(words[idx:])
+            if len(left) <= max_chars + 3 and len(right) <= max_chars + 3:
+                diff = abs(len(left) - len(right))
+                if diff < best_diff:
+                    best_diff = diff
+                    best_split = [left, right]
+        if best_split is not None:
+            lines = best_split
+    return lines
+
+
+def resolve_overlay_title(video_title: str, clip_title: str, title_source: str = "video") -> tuple[str, str]:
+    """Determina (título principal, subtítulo opcional) para incrustar en el video."""
+    v = " ".join((video_title or "").split()).strip()
+    c = " ".join((clip_title or "").split()).strip()
+    mode = (title_source or "video").lower()
+    if mode == "clip":
+        return (c or v, "")
+    if mode == "both":
+        if v and c and v.lower() != c.lower():
+            return (v, c)
+        return (v or c, "")
+    # "video" por defecto: prioriza el título del video original grande.
+    return (v or c, "")
+
+
+def compute_title_y(framing_used: str, source_width: int, source_height: int) -> int:
+    """Calcula la coordenada Y (base 1920) para centrar el título en zona segura."""
+    if framing_used == "blur" and source_width > 0 and source_height > 0:
+        fg_h = min(1920, int(round(1080 * source_height / source_width)))
+        fg_top = (1920 - fg_h) / 2.0
+        if fg_top >= 260:
+            # Centrado en la banda superior desenfocada, dejando aire bajo la barra de estado y sobre el video.
+            target = int(round(fg_top * 0.60))
+            return max(220, min(target, int(fg_top - 110)))
+    # Encuadre a pantalla completa (rostro, centro, vertical): zona segura superior.
+    return 250
+
+
+def _title_font_size(lines: list[str]) -> int:
+    longest = max((len(line) for line in lines), default=0)
+    if len(lines) >= 3 or longest > 26:
+        return 50
+    if len(lines) == 2 or longest > 20:
+        return 56
+    return 62
+
+
+def _build_title_styles_and_events(
+    *,
+    title_text: str,
+    title_subtitle: str,
+    title_y: int,
+    duration: float,
+    template: SubtitleTemplate,
+) -> tuple[list[str], list[tuple[int, str]]]:
+    clean_title = " ".join((title_text or "").split()).strip()
+    if not clean_title:
+        return [], []
+    use_uppercase = template.uppercase
+    display_title = clean_title.upper() if use_uppercase else clean_title
+    wrap_chars = 21 if use_uppercase else 25
+    lines = wrap_title_lines(display_title, max_chars=wrap_chars, max_lines=3)
+    if not lines:
+        return [], []
+    font_size = _title_font_size(lines)
+    # Contraste alto sobre cualquier fondo: caja oscura translúcida en plantillas limpias/ejecutivas;
+    # trazo grueso y sombra en plantillas de impacto/neón.
+    if template.border_style == 3:
+        t_border_style = 3
+        t_outline_col = template.outline_colour if template.outline_colour != "&H00000000" else "&HA8000000"
+        t_outline = 18
+        t_shadow = 0
+    else:
+        t_border_style = 3
+        t_outline_col = "&HB0000000"
+        t_outline = 16
+        t_shadow = 0
+    title_style = (
+        f"Style: Title,{template.font_name},{font_size},&H00FFFFFF,&H00FFFFFF,"
+        f"{t_outline_col},{template.back_colour},-1,0,0,0,100,100,0.4,0,"
+        f"{t_border_style},{t_outline},{t_shadow},5,70,70,80,1"
+    )
+    styles = [title_style]
+    escaped_title = r"\N".join(_ass_escape(line) for line in lines)
+    end_ts = format_ass_time(max(0.5, duration))
+    events: list[tuple[int, str]] = [
+        (3, f"Dialogue: 3,0:00:00.00,{end_ts},Title,,0,0,0,,{{\\an5\\pos(540,{int(title_y)})}}{escaped_title}")
+    ]
+    clean_sub = " ".join((title_subtitle or "").split()).strip()
+    if clean_sub:
+        accent6 = template.accent[-6:]
+        sub_lines = wrap_title_lines(clean_sub, max_chars=30, max_lines=2)
+        sub_size = 38
+        sub_style = (
+            f"Style: TitleSub,{template.font_name},{sub_size},&H00{accent6}&,&H00{accent6}&,"
+            f"&H00000000,&H80000000,-1,0,0,0,100,100,0.2,0,1,4,2,5,70,70,80,1"
+        )
+        styles.append(sub_style)
+        title_block_h = len(lines) * (font_size + 14) + 28
+        sub_y = int(title_y + title_block_h / 2 + len(sub_lines) * (sub_size + 6) / 2)
+        escaped_sub = r"\N".join(_ass_escape(line) for line in sub_lines)
+        events.append(
+            (3, f"Dialogue: 3,0:00:00.00,{end_ts},TitleSub,,0,0,0,,{{\\an5\\pos(540,{sub_y})}}{escaped_sub}")
+        )
+    return styles, events
+
+
+def build_ass(
+    cues: list[CaptionCue],
+    template: SubtitleTemplate,
+    keywords: set[str] | None = None,
+    *,
+    title_text: str = "",
+    title_subtitle: str = "",
+    title_y: int = 360,
+    output_duration: float | None = None,
+) -> str:
     keywords = keywords or set()
     style_format = (
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
@@ -206,7 +360,19 @@ def build_ass(cues: list[CaptionCue], template: SubtitleTemplate, keywords: set[
         f"{template.border_style},{template.outline},{template.shadow},2,{template.margin_h},{template.margin_h},"
         f"{template.margin_v},1"
     )
+    extra_styles: list[str] = []
     events: list[tuple[int, str]] = []
+    duration_for_title = output_duration if output_duration is not None else max((c.end for c in cues), default=0.0)
+    if title_text:
+        title_styles, title_events = _build_title_styles_and_events(
+            title_text=title_text,
+            title_subtitle=title_subtitle,
+            title_y=title_y,
+            duration=duration_for_title,
+            template=template,
+        )
+        extra_styles.extend(title_styles)
+        events.extend(title_events)
     for cue in cues:
         start = format_ass_time(cue.start)
         end = format_ass_time(cue.end)
@@ -241,6 +407,7 @@ def build_ass(cues: list[CaptionCue], template: SubtitleTemplate, keywords: set[
         "[V4+ Styles]",
         style_format,
         style,
+        *extra_styles,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -272,6 +439,9 @@ def generate_subtitles(
     max_words: int | None = None,
     ass_path: str | Path,
     srt_path: str | Path,
+    title_text: str = "",
+    title_subtitle: str = "",
+    title_y: int = 360,
 ) -> SubtitleArtifacts:
     """Genera los archivos .ass y .srt para un clip en su línea de tiempo final."""
     template = SUBTITLE_TEMPLATES.get(template_key, SUBTITLE_TEMPLATES["moderno"])
@@ -280,13 +450,24 @@ def generate_subtitles(
         raise ValueError("No hay palabras transcritas dentro del rango del clip; no se pueden generar subtítulos.")
     keyword_set = normalize_keyword_set(keywords)
     cues = build_cues(words, template, max_words=max_words)
+    output_duration = round(sum(max(0.0, b - a) for a, b in keep_ranges), 3)
     ass_path = Path(ass_path)
     srt_path = Path(srt_path)
     ass_path.parent.mkdir(parents=True, exist_ok=True)
     srt_path.parent.mkdir(parents=True, exist_ok=True)
-    ass_path.write_text(build_ass(cues, template, keyword_set), encoding="utf-8")
+    ass_path.write_text(
+        build_ass(
+            cues,
+            template,
+            keyword_set,
+            title_text=title_text,
+            title_subtitle=title_subtitle,
+            title_y=title_y,
+            output_duration=output_duration,
+        ),
+        encoding="utf-8",
+    )
     srt_path.write_text(build_srt(cues), encoding="utf-8")
-    output_duration = round(sum(max(0.0, b - a) for a, b in keep_ranges), 3)
     used_keywords = sorted(keyword_set)
     return SubtitleArtifacts(
         ass_path=ass_path,

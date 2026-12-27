@@ -16,6 +16,7 @@ JobStatus = Literal[
     "cancelled",
 ]
 ClipStatus = Literal["candidate", "preview", "exported", "failed"]
+TitleSource = Literal["video", "clip", "both"]
 
 PROCESSING_JOB_STATUSES: tuple[str, ...] = ("queued", "analyzing", "export_queued", "exporting")
 PENDING_JOB_STATUSES: tuple[str, ...] = ("queued", "analyzing", "awaiting_review", "export_queued", "exporting")
@@ -27,6 +28,7 @@ class Job(BaseModel):
     video_hash: str
     signature: str
     filename: str
+    video_title: str = ""
     stored_path: str
     thumbnail_path: str | None = None
     duration_seconds: float = 0.0
@@ -85,6 +87,8 @@ class Clip(BaseModel):
     composite_score: float = 0.0
 
     selected: bool = True
+    show_title: bool = True
+    title_source: TitleSource = "video"
     template: str = "moderno"
     framing_mode: str = "auto"
     zoom: bool = False
@@ -116,6 +120,10 @@ class JobCreateOptions(BaseModel):
     output_quality: str = "equilibrada"
     device: str = "auto"
     use_scene_detection: bool = True
+    video_title: str = ""
 
     def signature_payload(self) -> dict[str, Any]:
-        return self.model_dump()
+        payload = self.model_dump()
+        # El título editable no altera la firma de análisis duplicado.
+        payload.pop("video_title", None)
+        return payload

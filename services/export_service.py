@@ -29,6 +29,7 @@ from services.job_context import TaskContext
 logger = logging.getLogger(__name__)
 
 FRAMING_CHOICES = ("auto", "rostro", "blur", "centro")
+TITLE_SOURCE_CHOICES = ("video", "clip", "both")
 
 
 def _load_transcript(job: Job) -> dict:
@@ -76,6 +77,9 @@ def update_clip_editor(
     zoom: bool,
     remove_silences: bool,
     words_per_caption: int,
+    show_title: bool | None = None,
+    title_source: str | None = None,
+    video_title: str | None = None,
 ) -> Clip:
     clip = db.get_clip(clip_id)
     if not clip:
@@ -96,6 +100,14 @@ def update_clip_editor(
         raise AutoClipperError("Plantilla de subtítulos desconocida.")
     if framing_mode not in FRAMING_CHOICES:
         raise AutoClipperError("Modo de encuadre desconocido.")
+    resolved_show_title = clip.show_title if show_title is None else bool(show_title)
+    resolved_title_source = clip.title_source if title_source is None else str(title_source).strip().lower()
+    if resolved_title_source not in TITLE_SOURCE_CHOICES:
+        raise AutoClipperError("Origen del título en pantalla desconocido.")
+    if video_title is not None:
+        clean_video_title = " ".join(str(video_title).split()).strip().strip('"')[:80]
+        if clean_video_title != job.video_title:
+            db.update_job(job.id, video_title=clean_video_title)
     words_per_caption = int(clamp(int(words_per_caption), 2, 8))
     transcript = _load_transcript(job)
     new_start, new_end = _snap_editor_bounds(transcript, float(start), float(end), job.duration_seconds)
@@ -114,6 +126,8 @@ def update_clip_editor(
         zoom=bool(zoom),
         remove_silences=bool(remove_silences),
         words_per_caption=words_per_caption,
+        show_title=resolved_show_title,
+        title_source=resolved_title_source,
         status="candidate" if clip.status == "failed" else clip.status,
         preview_path=None,
         export_error=None,
@@ -150,6 +164,9 @@ def render_preview(db: Database, job_id: str, clip_id: str) -> RenderResult:
         start=clip.start,
         end=clip.end,
         title=clip.title,
+        video_title=job.video_title,
+        show_title=clip.show_title,
+        title_source=clip.title_source,
         keywords=clip.keywords,
         template=clip.template,
         framing_mode=clip.framing_mode,
@@ -211,6 +228,7 @@ def regenerate_metadata_for_clip(db: Database, clip_id: str) -> Clip:
                 preset_key=job.preset,
                 audio_language=job.language if job.language != "auto" else (job.detected_language or "es"),
                 video_duration=job.duration_seconds,
+                video_title=job.video_title,
             )
         except OllamaError as exc:
             raise AutoClipperError(f"Ollama no pudo regenerar los metadatos: {exc}") from exc
@@ -266,6 +284,7 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
         export_dir=str(export_root),
     )
     exported: list[Clip] = []
+    actual_durations: dict[str, float] = {}
     failures: list[str] = []
     total = len(selected)
 
@@ -302,6 +321,9 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
             start=clip.start,
             end=clip.end,
             title=clip.title,
+            video_title=job.video_title,
+            show_title=clip.show_title,
+            title_source=clip.title_source,
             keywords=clip.keywords,
             template=clip.template,
             framing_mode=clip.framing_mode,
@@ -341,6 +363,9 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
         )
         metadata = {
             "title": clip.title,
+            "video_title": job.video_title,
+            "show_title": clip.show_title,
+            "title_source": clip.title_source,
             "description": clip.description,
             "hook": clip.hook,
             "summary": clip.summary,
@@ -383,6 +408,7 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
         )
         if updated:
             exported.append(updated)
+            actual_durations[updated.id] = result.actual_duration
         clip_progress(1.0, "Clip exportado.")
         logger.info("Clip exportado id=%s -> %s (%.2fs, %s)", clip.id, output_path, result.actual_duration, result.encoder)
 
@@ -399,6 +425,7 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
     manifest = {
         "job_id": job.id,
         "source_video": job.filename,
+        "video_title": job.video_title,
         "preset": job.preset,
         "exported_at": now_iso(),
         "export_dir": str(export_root),
@@ -406,10 +433,14 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
             {
                 "id": clip.id,
                 "title": clip.title,
+                "video_title": job.video_title,
+                "show_title": clip.show_title,
+                "title_source": clip.title_source,
                 "description": clip.description,
                 "file": Path(clip.output_path).name if clip.output_path else None,
                 "subtitles": Path(clip.srt_path).name if clip.srt_path else None,
-                "duration": clip.duration,
+                "duration": actual_durations.get(clip.id, clip.duration),
+                "source_duration": clip.duration,
             }
             for clip in exported
             if clip.output_path

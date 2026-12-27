@@ -20,6 +20,7 @@ from core.errors import AutoClipperError, VideoValidationError
 from core.utils import format_bytes, format_seconds
 from core.video_loader import (
     VideoInfo,
+    derive_video_title,
     extract_thumbnail,
     sha256_file,
     suggested_thumbnail_time,
@@ -96,11 +97,15 @@ def create_job(
         thumb_at = suggested_thumbnail_time(stored_path, info.duration_seconds)
         thumbnail = extract_thumbnail(stored_path, THUMBNAILS_DIR / f"{job_id}.jpg", at_seconds=thumb_at)
         export_dir = settings.resolved_export_dir() / job_id
+        resolved_video_title = " ".join((options.video_title or "").split()).strip()[:80]
+        if not resolved_video_title:
+            resolved_video_title = derive_video_title(info.filename, info.meta_title)
         job = Job(
             id=job_id,
             video_hash=video_hash,
             signature=signature,
             filename=source_path.name,
+            video_title=resolved_video_title,
             stored_path=str(stored_path),
             thumbnail_path=str(thumbnail) if thumbnail else None,
             duration_seconds=info.duration_seconds,

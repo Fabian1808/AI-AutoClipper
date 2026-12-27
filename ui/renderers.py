@@ -327,6 +327,8 @@ def render_video_info(info, video_duration: float | None = None) -> str:
         ("Audio", audio),
         ("Tamaño", f"{info.size_bytes / (1024 * 1024):.1f} MB"),
     ]
+    if getattr(info, "meta_title", ""):
+        rows.insert(1, ("Título detectado", info.meta_title))
     dl = "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in rows)
     out = (
         '<div class="ac-section-title"><div><div class="ac-kicker">Archivo válido</div>'
@@ -532,6 +534,8 @@ def render_analysis(job: Job | None, clips: list[Clip]) -> str:
         ("Creado", _fmt_date(job.created_at)),
         ("Análisis terminado", _fmt_date(job.updated_at)),
     ]
+    if job.video_title:
+        info_rows.insert(0, ("Título del video original", job.video_title))
     if job.analysis_path and Path(job.analysis_path).is_file():
         try:
             analysis = json.loads(Path(job.analysis_path).read_text(encoding="utf-8"))
@@ -644,12 +648,20 @@ def render_editor_info(job: Job | None, clip: Clip | None) -> str:
         )
     template = SUBTITLE_TEMPLATES.get(clip.template)
     framing = FRAMING_LABELS.get(clip.framing_mode, clip.framing_mode)
+    title_source_label = {
+        "video": "título del video original",
+        "clip": "título del clip",
+        "both": "video original + subtítulo del clip",
+    }.get(getattr(clip, "title_source", "video"), "título del video original")
+    title_state = f"sí ({title_source_label})" if getattr(clip, "show_title", True) else "no"
     rows = [
         ("Fuente", f"{job.filename} · {_tc(job.duration_seconds)} · {job.width}×{job.height}"),
+        ("Título del video", job.video_title or "(sin definir — usará el título del clip)"),
         ("Recorte en origen", f"{_clock(clip.start)} → {_clock(clip.end)} ({_tc(clip.duration)})"),
         ("Puntuación IA", f"{clip.composite_score:.1f}/10 · categoría {clip.category}"),
         ("Plantilla", f"{template.label if template else clip.template}"),
         ("Encuadre", framing),
+        ("Título en pantalla", title_state),
         ("Opciones", f"Zoom {'sí' if clip.zoom else 'no'} · eliminar silencios {'sí' if clip.remove_silences else 'no'} · {clip.words_per_caption} palabras/subtítulo"),
     ]
     if clip.output_path:

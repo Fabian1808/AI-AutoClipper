@@ -10,9 +10,10 @@ from ai.clip_ranker import RankOptions, SelectedCandidate, heuristic_analysis
 from ai.ollama_client import OllamaClient
 from config import CACHE_DIR, PREVIEWS_DIR, TEMP_DIR, get_preset
 from core.errors import AnalysisError, JobCancelled, OllamaError
-from core.moment_analyzer import AnalysisOutcome, MomentAnalyzer, collect_words
+from core.moment_analyzer import AnalysisOutcome, MomentAnalyzer, collect_words, generate_video_title
 from core.scene_detector import detect_scenes
 from core.utils import read_json, safe_rmtree_contents, write_json_atomic
+from core.video_loader import derive_video_title
 from database.db import Database
 from database.models import Clip
 from services.job_context import TaskContext
@@ -135,6 +136,26 @@ def run_analysis(db: Database, ctx: TaskContext) -> None:
     outcome: AnalysisOutcome | None = None
     try:
         model_available, availability_message = client.check_model_available()
+        resolved_video_title = (job.video_title or "").strip() or derive_video_title(job.filename)
+        if not resolved_video_title and model_available:
+            ctx.progress(57.0, "Generando título del video", "Resumiendo el tema general del video original…", status="analyzing")
+            try:
+                resolved_video_title = generate_video_title(
+                    client,
+                    transcript=transcript,
+                    video_duration=job.duration_seconds,
+                    audio_language=job.language if job.language != "auto" else detected_language,
+                    filename=job.filename,
+                    cancel_check=ctx.cancel_check,
+                )
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                logger.warning("No se pudo generar el título general del video con Ollama: %s", exc)
+        if resolved_video_title and resolved_video_title != job.video_title:
+            db.update_job(job.id, video_title=resolved_video_title)
+            job = job.model_copy(update={"video_title": resolved_video_title})
+
         if model_available:
             analyzer = MomentAnalyzer(client, allow_fallback=bool(settings.allow_heuristic_fallback))
 
@@ -151,6 +172,7 @@ def run_analysis(db: Database, ctx: TaskContext) -> None:
                     clip_count=job.clip_count,
                     scene_cuts=cuts,
                     audio_language=job.language if job.language != "auto" else detected_language,
+                    video_title=resolved_video_title,
                     progress_cb=ai_progress,
                     cancel_check=ctx.cancel_check,
                 )
@@ -222,6 +244,8 @@ def run_analysis(db: Database, ctx: TaskContext) -> None:
                 scores=candidate.scores,
                 composite_score=candidate.composite_score,
                 selected=True,
+                show_title=True,
+                title_source="video",
                 template=preset.template,
                 framing_mode=preset.framing,
                 zoom=bool(preset.zoom),

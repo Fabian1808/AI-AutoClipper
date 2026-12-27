@@ -125,6 +125,7 @@ def build_analysis_prompts(
     clip_count: int,
     requested: int,
     audio_language: str,
+    video_title: str = "",
 ) -> tuple[str, str]:
     language_label = LANGUAGES.get(audio_language, "Detección automática")
     duration_hint = (
@@ -132,10 +133,11 @@ def build_analysis_prompts(
         f"(objetivo ideal ≈ {min(max(preset.target_duration, min_duration), max_duration):.0f} s). "
         f"Límites absolutos: {min_duration:.0f}-{max_duration:.0f} s."
     )
+    title_line = f"- Título/tema general del video original: {video_title}\n" if video_title else ""
     user = f"""Analiza el siguiente tramo de la transcripción de un video y propón los mejores momentos para convertirlos en clips verticales.
 
 ## Contexto del trabajo
-- Duración total real del video: {video_duration:.1f} s.
+{title_line}- Duración total real del video: {video_duration:.1f} s.
 - Este tramo es el {chunk.index} de {chunk.total} y abarca de {chunk.start:.1f} s a {chunk.end:.1f} s.
 - Preset editorial: {preset.label}.
 - Criterio principal del preset: {preset.prompt_focus}
@@ -172,6 +174,7 @@ def build_metadata_prompts(
     preset: Preset,
     duration: float,
     audio_language: str,
+    video_title: str = "",
 ) -> tuple[str, str]:
     example = {
         "title": "Nuevo título atractivo y fiel",
@@ -179,9 +182,10 @@ def build_metadata_prompts(
         "hook": "Por qué este fragmento engancha.",
         "keywords": ["palabra clave", "concepto"],
     }
+    context_title = f"- Video original: {video_title}\n" if video_title else ""
     user = f"""Regenera el título, la descripción, el gancho y las keywords de este clip vertical.
 
-- Preset editorial: {preset.label}. {preset.prompt_focus}
+{context_title}- Preset editorial: {preset.label}. {preset.prompt_focus}
 - Duración del clip: {duration:.1f} s.
 - Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe los metadatos en español.
 - Título actual (puedes mejorarlo, no lo copies sin cambios): {current_title or '(sin título)'}
@@ -196,6 +200,33 @@ Reglas:
 
 ## Transcripción del fragmento
 {transcript_text}
+"""
+    return SYSTEM_METADATA, user
+
+
+def build_video_title_prompts(
+    *,
+    excerpt: str,
+    video_duration: float,
+    audio_language: str,
+    filename: str = "",
+) -> tuple[str, str]:
+    example = {"title": "Título breve y claro del video original"}
+    file_hint = f"- Nombre del archivo: {filename}\n" if filename else ""
+    user = f"""A partir de los extractos de la transcripción de un video largo, genera UN título corto, atractivo y fiel que resuma el tema o reto principal del video original completo (aparecerá centrado en la parte superior de todos los clips verticales).
+
+{file_hint}- Duración total del video: {video_duration:.1f} s.
+- Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe el título en español.
+
+Reglas:
+1. Máximo 55 caracteres (ideal 25-50) para que se lea de un vistazo centrado sobre el video vertical.
+2. Refleja el video completo, no un detalle aislado de un solo minuto.
+3. Sin comillas, sin emojis, sin punto final ni hashtags.
+4. Devuelve SOLO este JSON:
+{json.dumps(example, ensure_ascii=False, indent=2)}
+
+## Extractos de la transcripción
+{excerpt}
 """
     return SYSTEM_METADATA, user
 
