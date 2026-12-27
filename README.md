@@ -27,9 +27,18 @@ python3 -m venv .venv
 > Nota: `opencv-python` está fijado a `4.14.0.94` (requerido por `scenedetect 0.7.4`) porque la serie `5.1.0.95` omite `cv2.CascadeClassifier` y los haarcascades. Se omitió `opencv-python-headless` para evitar conflictos en `cv2/`.
 
 ## Uso
+
+### Como aplicación de escritorio (Linux GTK3 + WebKit2)
+```bash
+./scripts/install_desktop.sh   # instala el ejecutable, menú de apps e icono en el escritorio
+ai-autoclipper                 # o abre "AI AutoClipper" desde el menú de aplicaciones / Escritorio
+```
+También puedes ejecutarla directamente con `./AI-AutoClipper` sin instalar accesos directos. Para desinstalar los accesos directos (sin borrar tus videos ni tu base de datos), usa `./scripts/uninstall_desktop.sh`.
+
+### Como servidor web local
 ```bash
 .venv/bin/python app.py                 # abre el dashboard en http://127.0.0.1:7860
-.venv/bin/python app.py --no-browser    # sin abrir navegador
+.venv/bin/python app.py --no-browser    # no intenta abrir el navegador
 .venv/bin/python app.py --port 7861     # puerto alternativo
 ```
 
