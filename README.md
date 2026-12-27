@@ -5,10 +5,10 @@ Generador **100 % local** de clips verticales (`1080×1920`, 9:16) con IA a part
 ## Características principales
 - **Pipeline local completo:** validación con FFprobe, detección de escenas (`PySceneDetect`), extracción de audio 16 kHz, transcripción con timestamps por palabra (`Faster-Whisper`, CUDA o CPU) y selección de momentos con `Ollama`.
 - **Títulos centrados automáticos:** detecta o genera un título general del video original (`video_title`) y lo incrusta centrado en la zona segura superior (o en la banda desenfocada en modo `blur`). Editable por proyecto/clip (`video`, `clip`, `both` o desactivado).
-- **Subtítulos animados:** archivos `.ass` (incrustados, palabra activa resaltada y caja uniforme) y `.srt` independientes, con 6 plantillas (`moderno`, `impacto`, `minimal`, `educativo`, `neon`, `ejecutivo`).
-- **Encuadre inteligente:** seguimiento facial automático (`OpenCV`), recorte central o fondo desenfocado (`blur`) con recorte de silencios y micro-fades de audio.
-- **Presets editoriales:** `viral`, `educativo`, `profesional`, `podcast`, `gaming` y `general`.
-- **Exportación verificada:** MP4 H.264 + AAC (`h264_nvenc` o `libx264`), SRT, miniatura, `.metadata.json` y `manifest.json` por proyecto, con cola FIFO y persistencia en SQLite.
+- **Subtítulos animados y editables:** `.ass` (incrustados, palabra activa resaltada, caja uniforme y fade), `.srt` independientes, 6 plantillas, editor manual por segmento (`ID | texto`) y traducción local con Ollama.
+- **Encuadre inteligente:** seguimiento facial automático (**YuNet** / OpenCV DNN con respaldo Haar frontal + perfil), recorte central o fondo desenfocado (`blur`), barra de progreso visual, marca de agua opcional, recorte de silencios con micro-fades y música de fondo con auto-ducking.
+- **Presets editoriales y creación manual:** `viral`, `educativo`, `profesional`, `podcast`, `gaming`, `general`, además de clips manuales sin IA e importación directa por URL (`yt-dlp`).
+- **Exportación verificada:** MP4 H.264 + AAC (`h264_nvenc` o `libx264`), SRT, miniatura, `.metadata.json`, `manifest.json`, sidecars de transcripción y descarga en paquete **ZIP**, con cola FIFO y limpieza de almacenamiento desde la UI.
 
 ## Requisitos del sistema
 - Python 3.12+ (verificado con Python 3.14 en Ubuntu 26.04)

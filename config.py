@@ -45,6 +45,15 @@ LANGUAGES = {
 }
 OLLAMA_DEFAULT_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 
+# Colores disponibles para el título centrado en formato ASS (&HBBGGRR).
+TITLE_COLORS: dict[str, tuple[str, str]] = {
+    "blanco": ("Blanco", "&H00FFFFFF"),
+    "amarillo": ("Amarillo", "&H0066D1FF"),
+    "cian": ("Cian", "&H00F7D66E"),
+    "menta": ("Verde menta", "&H00C4F77C"),
+    "rosa": ("Rosa / neón", "&H00D84FFF"),
+}
+
 for _directory in (UPLOADS_DIR, CLIPS_DIR, THUMBNAILS_DIR, TEMP_DIR, CACHE_DIR, PREVIEWS_DIR, MODELS_DIR, LOGS_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
 
@@ -57,6 +66,7 @@ class AppSettings(BaseModel):
     ollama_timeout: int = Field(default=600, ge=30, le=3600)
     ollama_temperature: float = Field(default=0.2, ge=0.0, le=1.0)
     ollama_num_ctx: int = Field(default=16384, ge=4096, le=65536)
+    metadata_language: Literal["auto", "es", "en", "pt", "fr", "it", "de"] = "es"
 
     device: Literal["auto", "cuda", "cpu"] = "auto"
     whisper_model: Literal["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"] = "small"
@@ -66,6 +76,14 @@ class AppSettings(BaseModel):
     export_encoder: Literal["auto", "libx264", "h264_nvenc"] = "auto"
     export_dir: str = str(CLIPS_DIR)
     default_preset: Literal["viral", "educativo", "profesional", "podcast", "gaming", "general"] = "general"
+
+    progress_bar: bool = True
+    title_fade: bool = True
+    title_color: Literal["blanco", "amarillo", "cian", "menta", "rosa"] = "blanco"
+    title_position: Literal["auto", "alto", "bajo"] = "auto"
+    watermark_path: str = ""
+    bg_music_path: str = ""
+    bg_music_volume: float = Field(default=0.14, ge=0.0, le=0.6)
 
     scene_detection: bool = True
     allow_heuristic_fallback: bool = False

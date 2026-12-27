@@ -146,6 +146,7 @@ def run_analysis(db: Database, ctx: TaskContext) -> None:
                     video_duration=job.duration_seconds,
                     audio_language=job.language if job.language != "auto" else detected_language,
                     filename=job.filename,
+                    metadata_language=settings.metadata_language,
                     cancel_check=ctx.cancel_check,
                 )
             except JobCancelled:
@@ -173,6 +174,7 @@ def run_analysis(db: Database, ctx: TaskContext) -> None:
                     scene_cuts=cuts,
                     audio_language=job.language if job.language != "auto" else detected_language,
                     video_title=resolved_video_title,
+                    metadata_language=settings.metadata_language,
                     progress_cb=ai_progress,
                     cancel_check=ctx.cancel_check,
                 )

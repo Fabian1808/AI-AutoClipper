@@ -18,6 +18,7 @@ def test_real_haar_cascade_loads_from_pinned_opencv():
 
 @requires_ffmpeg
 def test_plan_face_tracking_builds_smoothed_trajectory(monkeypatch, sample_video):
+    monkeypatch.setattr(frame_planner, "_load_yunet_detector", lambda *a, **k: None)
     monkeypatch.setattr(frame_planner, "_load_face_cascade", lambda: object())
     positions = iter([0.30] * 6 + [0.72] * 40)
 
@@ -51,6 +52,7 @@ def test_plan_face_tracking_builds_smoothed_trajectory(monkeypatch, sample_video
 
 @requires_ffmpeg
 def test_plan_face_tracking_rejects_too_few_detections(monkeypatch, sample_video):
+    monkeypatch.setattr(frame_planner, "_load_yunet_detector", lambda *a, **k: None)
     monkeypatch.setattr(frame_planner, "_load_face_cascade", lambda: object())
     calls = {"n": 0}
 
@@ -72,6 +74,7 @@ def test_plan_face_tracking_rejects_too_few_detections(monkeypatch, sample_video
 
 @requires_ffmpeg
 def test_plan_face_tracking_without_detector_or_vertical_video(monkeypatch, sample_video, vertical_video):
+    monkeypatch.setattr(frame_planner, "_load_yunet_detector", lambda *a, **k: None)
     monkeypatch.setattr(frame_planner, "_load_face_cascade", lambda: None)
     no_detector = plan_face_tracking(
         str(sample_video), keep_ranges=[(0.0, 4.0)], output_duration=4.0, source_width=640, source_height=360,
@@ -93,6 +96,7 @@ def test_plan_face_tracking_without_detector_or_vertical_video(monkeypatch, samp
 
 @requires_ffmpeg
 def test_plan_face_tracking_respects_cancellation(monkeypatch, sample_video):
+    monkeypatch.setattr(frame_planner, "_load_yunet_detector", lambda *a, **k: None)
     monkeypatch.setattr(frame_planner, "_load_face_cascade", lambda: object())
     monkeypatch.setattr(frame_planner, "_detect_face_center_fraction", lambda cascade, gray: 0.5)
     checks = {"n": 0}
@@ -106,3 +110,16 @@ def test_plan_face_tracking_respects_cancellation(monkeypatch, sample_video):
             str(sample_video), keep_ranges=[(0.0, 4.0)], output_duration=4.0, source_width=640, source_height=360,
             cancel_check=cancel_check,
         )
+
+
+def test_profile_cascade_loads_from_opencv():
+    cascade = frame_planner._load_profile_cascade()
+    assert cascade is not None
+    assert not cascade.empty()
+
+
+def test_yunet_detector_when_model_present():
+    if not frame_planner.YUNET_MODEL_PATH.is_file():
+        pytest.skip("Modelo YuNet ONNX no instalado")
+    detector = frame_planner._load_yunet_detector(480, 270)
+    assert detector is not None

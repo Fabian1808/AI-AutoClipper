@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
-from config import PRESETS, QUALITY_PROFILES, SUBTITLE_TEMPLATES, WHISPER_MODELS, get_preset
-from core.utils import format_seconds
+from config import PRESETS, QUALITY_PROFILES, SUBTITLE_TEMPLATES, TITLE_COLORS, WHISPER_MODELS, get_preset
+from core.utils import format_bytes, format_seconds
 from database.models import Clip, Job
 
 STATUS_META: dict[str, tuple[str, str, str]] = {
@@ -888,6 +888,29 @@ def quality_choices() -> list[tuple[str, str]]:
 
 def whisper_choices() -> list[tuple[str, str]]:
     return [(WHISPER_LABELS.get(key, key), key) for key in WHISPER_MODELS]
+
+
+def title_color_choices() -> list[tuple[str, str]]:
+    return [(label, key) for key, (label, _hex) in TITLE_COLORS.items()]
+
+
+def render_storage_usage(usage: dict[str, int]) -> str:
+    labels = [
+        ("cache", "Caché (audio / transcripciones / escenas)"),
+        ("temp", "Archivos temporales de render"),
+        ("previews", "Vistas previas"),
+        ("uploads", "Videos originales"),
+        ("clips", "Clips exportados"),
+        ("models", "Modelos locales (Whisper / YuNet)"),
+    ]
+    rows = "".join(f"<dt>{e(label)}</dt><dd>{e(format_bytes(usage.get(key, 0)))}</dd>" for key, label in labels)
+    cleanable = usage.get("cache", 0) + usage.get("temp", 0) + usage.get("previews", 0)
+    return (
+        f'<dl class="ac-kv">{rows}</dl>'
+        f'<p class="ac-hint">Espacio recuperable al limpiar caché, temporales y vistas previas: '
+        f"<strong>{e(format_bytes(cleanable))}</strong>. Nunca se borran proyectos con tareas activas, "
+        "videos originales ni clips exportados.</p>"
+    )
 
 
 def render_clip_duration_hint(clip: Clip | None, words: Iterable[str] | None = None) -> str:

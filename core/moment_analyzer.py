@@ -18,12 +18,14 @@ from ai.prompt_engine import (
     build_analysis_prompts,
     build_chunks,
     build_metadata_prompts,
+    build_translation_prompts,
     build_video_title_prompts,
     requested_candidates_for_chunk,
 )
 from ai.response_validator import (
     ClipMetadataResponse,
     RawClipResponse,
+    SubtitleTranslationResponse,
     VideoTitleResponse,
     valid_candidates_from_response,
 )
@@ -112,6 +114,7 @@ class MomentAnalyzer:
         scene_cuts: list[float] | None = None,
         audio_language: str = "auto",
         video_title: str = "",
+        metadata_language: str = "es",
         progress_cb: Callable[[float, str], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> AnalysisOutcome:
@@ -163,6 +166,7 @@ class MomentAnalyzer:
                 requested=requested,
                 audio_language=audio_language,
                 video_title=video_title,
+                metadata_language=metadata_language,
             )
 
             def validator(response: RawClipResponse, chunk=chunk) -> RawClipResponse:
@@ -290,6 +294,7 @@ def generate_video_title(
     video_duration: float,
     audio_language: str,
     filename: str = "",
+    metadata_language: str = "es",
     cancel_check: Callable[[], bool] | None = None,
 ) -> str:
     excerpt = _sample_transcript_excerpt(transcript)
@@ -300,6 +305,7 @@ def generate_video_title(
         video_duration=video_duration,
         audio_language=audio_language,
         filename=filename,
+        metadata_language=metadata_language,
     )
     response, _ = ollama.generate_json(
         system_prompt,
@@ -322,6 +328,7 @@ def regenerate_clip_metadata(
     audio_language: str,
     video_duration: float,
     video_title: str = "",
+    metadata_language: str = "es",
 ) -> ClipMetadataResponse:
     words = collect_words(transcript, video_duration)
     fragment = _transcript_text_for_range(words, clip_start, clip_end)
@@ -335,6 +342,7 @@ def regenerate_clip_metadata(
         duration=clip_end - clip_start,
         audio_language=audio_language,
         video_title=video_title,
+        metadata_language=metadata_language,
     )
     response, _ = ollama.generate_json(
         system_prompt,
@@ -343,3 +351,28 @@ def regenerate_clip_metadata(
         context_label="regenerar metadatos",
     )
     return response
+
+
+def translate_clip_segments(
+    ollama: OllamaClient,
+    *,
+    segments: list[tuple[str, str]],
+    target_language: str,
+) -> dict[str, str]:
+    if not segments:
+        raise AnalysisError("No hay segmentos de subtítulos dentro de este clip para traducir.")
+    system_prompt, user_prompt = build_translation_prompts(
+        segments=segments,
+        target_language=target_language,
+    )
+    response, _ = ollama.generate_json(
+        system_prompt,
+        user_prompt,
+        SubtitleTranslationResponse,
+        context_label="traducir subtítulos",
+    )
+    valid_ids = {seg_id for seg_id, _ in segments}
+    translated = {item.id: item.text for item in response.segments if item.id in valid_ids and item.text}
+    if not translated:
+        raise AnalysisError("Ollama no devolvió segmentos traducidos válidos.")
+    return translated

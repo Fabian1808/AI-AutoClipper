@@ -172,6 +172,24 @@ class VideoTitleResponse(BaseModel):
         return self
 
 
+class TranslatedSegment(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    id: str = Field(min_length=1, max_length=24)
+    text: str = Field(min_length=0, max_length=600)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _coerce_id(cls, value: Any) -> str:
+        return str(value).strip()
+
+
+class SubtitleTranslationResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    segments: list[TranslatedSegment] = Field(default_factory=list)
+
+
 def parse_json_object(text: str) -> dict[str, Any]:
     """Extrae un objeto JSON aunque el modelo lo envuelva en texto o bloques Markdown."""
     if not isinstance(text, str) or not text.strip():

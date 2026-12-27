@@ -5,6 +5,8 @@ import logging
 import shutil
 import subprocess
 import time
+import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,13 +20,15 @@ from config import (
     get_preset,
 )
 from core.errors import AutoClipperError, ExportError, JobCancelled, OllamaError, RenderingError
-from core.moment_analyzer import collect_words, regenerate_clip_metadata
+from core.moment_analyzer import collect_words, regenerate_clip_metadata, translate_clip_segments
+from core.subtitle_generator import clip_segments_for_editor, format_clip_subtitles_for_editor, parse_editor_subtitles
 from core.utils import clamp, read_json, safe_rmtree_contents, slugify, write_json_atomic
 from core.video_loader import extract_thumbnail
 from core.video_renderer import RenderRequest, RenderResult, render_clip
 from database.db import Database, now_iso
 from database.models import Clip, Job
 from services.job_context import TaskContext
+from services.transcription_service import copy_export_sidecars
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +171,14 @@ def render_preview(db: Database, job_id: str, clip_id: str) -> RenderResult:
         video_title=job.video_title,
         show_title=clip.show_title,
         title_source=clip.title_source,
+        title_color=settings.title_color,
+        title_position=settings.title_position,
+        title_fade=settings.title_fade,
+        progress_bar=settings.progress_bar,
+        watermark_path=settings.watermark_path,
+        bg_music_path=settings.bg_music_path,
+        bg_music_volume=settings.bg_music_volume,
+        subtitle_overrides=clip.subtitle_overrides,
         keywords=clip.keywords,
         template=clip.template,
         framing_mode=clip.framing_mode,
@@ -229,6 +241,7 @@ def regenerate_metadata_for_clip(db: Database, clip_id: str) -> Clip:
                 audio_language=job.language if job.language != "auto" else (job.detected_language or "es"),
                 video_duration=job.duration_seconds,
                 video_title=job.video_title,
+                metadata_language=settings.metadata_language,
             )
         except OllamaError as exc:
             raise AutoClipperError(f"Ollama no pudo regenerar los metadatos: {exc}") from exc
@@ -324,6 +337,14 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
             video_title=job.video_title,
             show_title=clip.show_title,
             title_source=clip.title_source,
+            title_color=settings.title_color,
+            title_position=settings.title_position,
+            title_fade=settings.title_fade,
+            progress_bar=settings.progress_bar,
+            watermark_path=settings.watermark_path,
+            bg_music_path=settings.bg_music_path,
+            bg_music_volume=settings.bg_music_volume,
+            subtitle_overrides=clip.subtitle_overrides,
             keywords=clip.keywords,
             template=clip.template,
             framing_mode=clip.framing_mode,
@@ -447,7 +468,13 @@ def run_export(db: Database, ctx: TaskContext, clip_ids: list[str] | None = None
         ],
         "failures": failures,
     }
-    write_json_atomic(export_root / "manifest.json", manifest)
+    manifest_path = export_root / "manifest.json"
+    write_json_atomic(manifest_path, manifest)
+    if job.transcript_path and Path(job.transcript_path).is_file():
+        try:
+            copy_export_sidecars(job.transcript_path, export_root)
+        except OSError:
+            logger.warning("No se pudieron copiar los sidecars de transcripción para job=%s", job.id, exc_info=True)
     db.update_job(
         job.id,
         status="completed",
@@ -513,6 +540,182 @@ def delete_export(db: Database, clip_id: str) -> Clip:
                 completed_at=None,
             )
     return updated
+
+
+def load_clip_subtitles_text(db: Database, clip_id: str) -> str:
+    clip = db.get_clip(clip_id)
+    if not clip:
+        raise AutoClipperError("El clip ya no existe.")
+    job = db.get_job(clip.job_id)
+    if not job:
+        raise AutoClipperError("El trabajo del clip ya no existe.")
+    transcript = _load_transcript(job)
+    return format_clip_subtitles_for_editor(transcript, clip.start, clip.end, clip.subtitle_overrides)
+
+
+def save_clip_subtitle_overrides(db: Database, clip_id: str, editor_text: str) -> Clip:
+    clip = db.get_clip(clip_id)
+    if not clip:
+        raise AutoClipperError("El clip ya no existe.")
+    if clip.status == "exported":
+        raise AutoClipperError("Este clip ya está exportado. Elimina su exportación antes de editar sus subtítulos.")
+    overrides = parse_editor_subtitles(editor_text)
+    updated = db.update_clip(clip.id, subtitle_overrides=overrides, preview_path=None)
+    if not updated:
+        raise AutoClipperError("No se pudieron guardar los subtítulos editados.")
+    return updated
+
+
+def reset_clip_subtitle_overrides(db: Database, clip_id: str) -> tuple[Clip, str]:
+    clip = db.get_clip(clip_id)
+    if not clip:
+        raise AutoClipperError("El clip ya no existe.")
+    if clip.status == "exported":
+        raise AutoClipperError("Este clip ya está exportado. Elimina su exportación antes de restaurar subtítulos.")
+    job = db.get_job(clip.job_id)
+    if not job:
+        raise AutoClipperError("El trabajo del clip ya no existe.")
+    updated = db.update_clip(clip.id, subtitle_overrides={}, preview_path=None)
+    if not updated:
+        raise AutoClipperError("No se pudieron restaurar los subtítulos.")
+    transcript = _load_transcript(job)
+    return updated, format_clip_subtitles_for_editor(transcript, updated.start, updated.end, {})
+
+
+def translate_clip_subtitles_with_ollama(db: Database, clip_id: str, target_language: str) -> tuple[Clip, str]:
+    clip = db.get_clip(clip_id)
+    if not clip:
+        raise AutoClipperError("El clip ya no existe.")
+    if clip.status == "exported":
+        raise AutoClipperError("Este clip ya está exportado. Elimina su exportación antes de traducir sus subtítulos.")
+    job = db.get_job(clip.job_id)
+    if not job:
+        raise AutoClipperError("El trabajo del clip ya no existe.")
+    transcript = _load_transcript(job)
+    segments = clip_segments_for_editor(transcript, clip.start, clip.end, {})
+    if not segments:
+        raise AutoClipperError("No hay texto transcrito en este clip para traducir.")
+    settings = db.get_settings()
+    client = OllamaClient(
+        settings.ollama_url,
+        job.ollama_model,
+        timeout=settings.ollama_timeout,
+        temperature=0.2,
+        num_ctx=settings.ollama_num_ctx,
+        max_retries=2,
+    )
+    try:
+        available, message = client.check_model_available()
+        if not available:
+            raise AutoClipperError(f"No se puede traducir con Ollama: {message}")
+        try:
+            translated = translate_clip_segments(client, segments=segments, target_language=target_language)
+        except OllamaError as exc:
+            raise AutoClipperError(f"Ollama no pudo traducir los subtítulos: {exc}") from exc
+    finally:
+        client.close()
+    merged = dict(clip.subtitle_overrides or {})
+    merged.update(translated)
+    updated = db.update_clip(clip.id, subtitle_overrides=merged, preview_path=None)
+    if not updated:
+        raise AutoClipperError("No se pudieron guardar los subtítulos traducidos.")
+    return updated, format_clip_subtitles_for_editor(transcript, updated.start, updated.end, merged)
+
+
+def create_manual_clip(
+    db: Database,
+    job_id: str,
+    *,
+    start: float,
+    end: float,
+    title: str,
+    template: str | None = None,
+    framing_mode: str | None = None,
+    zoom: bool | None = None,
+    remove_silences: bool | None = None,
+    words_per_caption: int | None = None,
+) -> Clip:
+    """Crea un clip candidato manual sin depender de Ollama, ajustando los bordes a palabras."""
+    job = db.get_job(job_id)
+    if not job:
+        raise AutoClipperError("El proyecto no existe.")
+    transcript = _load_transcript(job)
+    preset = get_preset(job.preset)
+    clean_title = " ".join((title or "").split()).strip().strip('"')
+    if not clean_title:
+        raise AutoClipperError("Indica un título para el clip manual.")
+    if len(clean_title) > 100:
+        raise AutoClipperError("El título no puede superar los 100 caracteres.")
+    new_start, new_end = _snap_editor_bounds(transcript, float(start), float(end), job.duration_seconds)
+    if new_end - new_start > max(job.max_duration, 180.0):
+        raise AutoClipperError(f"El clip manual dura {new_end - new_start:.1f}s (máximo permitido: {max(job.max_duration, 180.0):.0f}s).")
+    existing = db.get_clips(job.id)
+    next_idx = max((c.idx for c in existing), default=-1) + 1
+    chosen_template = template if (template in SUBTITLE_TEMPLATES) else preset.template
+    chosen_framing = framing_mode if (framing_mode in FRAMING_CHOICES) else preset.framing
+    chosen_words = int(clamp(int(words_per_caption if words_per_caption is not None else preset.words_per_caption), 2, 8))
+    clip = Clip(
+        id=uuid.uuid4().hex[:12],
+        job_id=job.id,
+        idx=next_idx,
+        start=new_start,
+        end=new_end,
+        duration=round(new_end - new_start, 3),
+        title=clean_title,
+        description=f"{clean_title}",
+        category="manual",
+        keywords=[],
+        scores={},
+        composite_score=0.0,
+        selected=True,
+        show_title=True,
+        title_source="video",
+        template=chosen_template,
+        framing_mode=chosen_framing,
+        zoom=bool(preset.zoom if zoom is None else zoom),
+        remove_silences=bool(preset.remove_silences if remove_silences is None else remove_silences),
+        words_per_caption=chosen_words,
+        status="candidate",
+    )
+    return db.insert_clip(clip)
+
+
+def build_export_zip(db: Database, job_id: str) -> Path:
+    """Empaqueta todos los clips exportados, SRT, miniaturas, metadatos y transcripción en un ZIP."""
+    job = db.get_job(job_id)
+    if not job:
+        raise AutoClipperError("El proyecto no existe.")
+    exported = [c for c in db.get_clips(job.id) if c.status == "exported" and c.output_path and Path(c.output_path).is_file()]
+    if not exported:
+        raise AutoClipperError("No hay clips exportados en este proyecto para empaquetar en ZIP.")
+    export_root = Path(exported[0].output_path).parent
+    zip_path = export_root / f"{slugify(job.video_title or Path(job.filename).stem, 40)}_{job.id[:6]}_clips.zip"
+    added: set[str] = set()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for clip in exported:
+            mp4 = Path(clip.output_path)
+            candidates = [
+                mp4,
+                Path(clip.srt_path) if clip.srt_path else mp4.with_suffix(".srt"),
+                mp4.with_suffix(".metadata.json"),
+            ]
+            if clip.thumbnail_path:
+                candidates.append(Path(clip.thumbnail_path))
+            for item in candidates:
+                if item.is_file() and item.name not in added:
+                    zf.write(item, arcname=item.name)
+                    added.add(item.name)
+        manifest = export_root / "manifest.json"
+        if manifest.is_file() and manifest.name not in added:
+            zf.write(manifest, arcname=manifest.name)
+            added.add(manifest.name)
+        if job.transcript_path:
+            base = Path(job.transcript_path)
+            for sidecar in (base.with_suffix(".srt"), base.with_suffix(".txt"), base):
+                if sidecar.is_file() and sidecar.name not in added:
+                    zf.write(sidecar, arcname=sidecar.name)
+                    added.add(sidecar.name)
+    return zip_path
 
 
 def open_in_file_manager(path: str | Path) -> tuple[bool, str]:

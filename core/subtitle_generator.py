@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from config import SUBTITLE_TEMPLATES, SubtitleTemplate
+from config import SUBTITLE_TEMPLATES, TITLE_COLORS, SubtitleTemplate
 from core.subtitle_utils import format_ass_time, format_srt_time
 from core.moment_analyzer import collect_words
 
@@ -61,6 +61,107 @@ def _word_text(raw: str, uppercase: bool = False) -> str:
     text = " ".join(str(raw).split())
     text = text.replace("{", "(").replace("}", ")")
     return text.upper() if uppercase else text
+
+
+def apply_subtitle_overrides(
+    transcript: dict[str, Any], overrides: dict[str, str] | None
+) -> dict[str, Any]:
+    """Devuelve una copia ligera de la transcripción aplicando correcciones manuales por segmento."""
+    if not overrides:
+        return transcript
+    clean_overrides = {str(k).strip(): str(v) for k, v in overrides.items()}
+    new_segments: list[dict[str, Any]] = []
+    changed = False
+    for index, segment in enumerate(transcript.get("segments", []) or []):
+        seg_id = str(segment.get("id", index))
+        if seg_id not in clean_overrides:
+            new_segments.append(segment)
+            continue
+        changed = True
+        edited = " ".join(clean_overrides[seg_id].split()).strip()
+        seg_copy = dict(segment)
+        seg_copy["text"] = edited
+        if not edited:
+            seg_copy["words"] = []
+            new_segments.append(seg_copy)
+            continue
+        tokens = edited.split()
+        raw_words = list(segment.get("words") or [])
+        if raw_words and len(tokens) == len(raw_words):
+            updated_words = []
+            for tok_idx, (tok, raw_w) in enumerate(zip(tokens, raw_words)):
+                w_copy = dict(raw_w)
+                w_copy["word"] = (" " if tok_idx > 0 else "") + tok
+                updated_words.append(w_copy)
+            seg_copy["words"] = updated_words
+        else:
+            seg_start = max(0.0, float(segment.get("start", 0.0)))
+            seg_end = max(seg_start + 0.05, float(segment.get("end", seg_start + 0.05)))
+            step = (seg_end - seg_start) / max(1, len(tokens))
+            seg_copy["words"] = [
+                {
+                    "start": round(seg_start + i * step, 3),
+                    "end": round(min(seg_end, seg_start + (i + 1) * step), 3),
+                    "word": (" " if i > 0 else "") + tok,
+                    "probability": 1.0,
+                }
+                for i, tok in enumerate(tokens)
+            ]
+        new_segments.append(seg_copy)
+    if not changed:
+        return transcript
+    copy = dict(transcript)
+    copy["segments"] = new_segments
+    return copy
+
+
+def clip_segments_for_editor(
+    transcript: dict[str, Any],
+    start: float,
+    end: float,
+    overrides: dict[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    """Lista pares (segment_id, texto) que solapan el rango [start, end] del clip."""
+    effective = apply_subtitle_overrides(transcript, overrides)
+    result: list[tuple[str, str]] = []
+    for index, segment in enumerate(effective.get("segments", []) or []):
+        try:
+            s_start = float(segment.get("start", 0.0))
+            s_end = float(segment.get("end", s_start))
+        except (TypeError, ValueError):
+            continue
+        if s_end <= start + 0.02 or s_start >= end - 0.02:
+            continue
+        seg_id = str(segment.get("id", index))
+        text = " ".join(str(segment.get("text") or "").split())
+        if text or (overrides and seg_id in overrides):
+            result.append((seg_id, text))
+    return result
+
+
+def format_clip_subtitles_for_editor(
+    transcript: dict[str, Any],
+    start: float,
+    end: float,
+    overrides: dict[str, str] | None = None,
+) -> str:
+    pairs = clip_segments_for_editor(transcript, start, end, overrides)
+    return "\n".join(f"{seg_id} | {text}" for seg_id, text in pairs)
+
+
+def parse_editor_subtitles(raw_text: str) -> dict[str, str]:
+    """Convierte líneas 'ID | texto' en un diccionario de reemplazos por segmento."""
+    overrides: dict[str, str] = {}
+    for line in (raw_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or "|" not in stripped:
+            continue
+        seg_id, text = stripped.split("|", 1)
+        clean_id = seg_id.strip()
+        if not clean_id:
+            continue
+        overrides[clean_id] = " ".join(text.split()).strip()
+    return overrides
 
 
 def apply_keep_ranges_to_words(
@@ -256,8 +357,20 @@ def resolve_overlay_title(video_title: str, clip_title: str, title_source: str =
     return (v or c, "")
 
 
-def compute_title_y(framing_used: str, source_width: int, source_height: int) -> int:
+def compute_title_y(
+    framing_used: str, source_width: int, source_height: int, title_position: str = "auto"
+) -> int:
     """Calcula la coordenada Y (base 1920) para centrar el título en zona segura."""
+    pos = (title_position or "auto").lower()
+    if pos == "alto":
+        return 210
+    if pos == "bajo":
+        if framing_used == "blur" and source_width > 0 and source_height > 0:
+            fg_h = min(1920, int(round(1080 * source_height / source_width)))
+            fg_top = (1920 - fg_h) / 2.0
+            if fg_top >= 260:
+                return max(260, int(fg_top - 120))
+        return 360
     if framing_used == "blur" and source_width > 0 and source_height > 0:
         fg_h = min(1920, int(round(1080 * source_height / source_width)))
         fg_top = (1920 - fg_h) / 2.0
@@ -267,6 +380,16 @@ def compute_title_y(framing_used: str, source_width: int, source_height: int) ->
             return max(220, min(target, int(fg_top - 110)))
     # Encuadre a pantalla completa (rostro, centro, vertical): zona segura superior.
     return 250
+
+
+def ass_color_to_rgb_hex(ass_color: str) -> str:
+    """Convierte '&HAABBGGRR' o '&H00BBGGRR' a '#RRGGBB' para filtros FFmpeg."""
+    raw = (ass_color or "&H0066D1FF").replace("&H", "").replace("&", "").strip()
+    if len(raw) >= 6:
+        bgr = raw[-6:]
+        bb, gg, rr = bgr[0:2], bgr[2:4], bgr[4:6]
+        return f"0x{rr}{gg}{bb}"
+    return "0xFFD166"
 
 
 def _title_font_size(lines: list[str]) -> int:
@@ -285,6 +408,8 @@ def _build_title_styles_and_events(
     title_y: int,
     duration: float,
     template: SubtitleTemplate,
+    title_color: str = "blanco",
+    title_fade: bool = True,
 ) -> tuple[list[str], list[tuple[int, str]]]:
     clean_title = " ".join((title_text or "").split()).strip()
     if not clean_title:
@@ -296,28 +421,26 @@ def _build_title_styles_and_events(
     if not lines:
         return [], []
     font_size = _title_font_size(lines)
-    # Contraste alto sobre cualquier fondo: caja oscura translúcida en plantillas limpias/ejecutivas;
-    # trazo grueso y sombra en plantillas de impacto/neón.
+    primary_col = TITLE_COLORS.get((title_color or "blanco").lower(), TITLE_COLORS["blanco"])[1]
+    t_border_style = 3
     if template.border_style == 3:
-        t_border_style = 3
         t_outline_col = template.outline_colour if template.outline_colour != "&H00000000" else "&HA8000000"
         t_outline = 18
-        t_shadow = 0
     else:
-        t_border_style = 3
         t_outline_col = "&HB0000000"
         t_outline = 16
-        t_shadow = 0
+    t_shadow = 0
     title_style = (
-        f"Style: Title,{template.font_name},{font_size},&H00FFFFFF,&H00FFFFFF,"
+        f"Style: Title,{template.font_name},{font_size},{primary_col},{primary_col},"
         f"{t_outline_col},{template.back_colour},-1,0,0,0,100,100,0.4,0,"
         f"{t_border_style},{t_outline},{t_shadow},5,70,70,80,1"
     )
     styles = [title_style]
     escaped_title = r"\N".join(_ass_escape(line) for line in lines)
     end_ts = format_ass_time(max(0.5, duration))
+    fade_tag = r"\fad(320,240)" if title_fade else ""
     events: list[tuple[int, str]] = [
-        (3, f"Dialogue: 3,0:00:00.00,{end_ts},Title,,0,0,0,,{{\\an5\\pos(540,{int(title_y)})}}{escaped_title}")
+        (3, f"Dialogue: 3,0:00:00.00,{end_ts},Title,,0,0,0,,{{\\an5\\pos(540,{int(title_y)}){fade_tag}}}{escaped_title}")
     ]
     clean_sub = " ".join((title_subtitle or "").split()).strip()
     if clean_sub:
@@ -333,7 +456,7 @@ def _build_title_styles_and_events(
         sub_y = int(title_y + title_block_h / 2 + len(sub_lines) * (sub_size + 6) / 2)
         escaped_sub = r"\N".join(_ass_escape(line) for line in sub_lines)
         events.append(
-            (3, f"Dialogue: 3,0:00:00.00,{end_ts},TitleSub,,0,0,0,,{{\\an5\\pos(540,{sub_y})}}{escaped_sub}")
+            (3, f"Dialogue: 3,0:00:00.00,{end_ts},TitleSub,,0,0,0,,{{\\an5\\pos(540,{sub_y}){fade_tag}}}{escaped_sub}")
         )
     return styles, events
 
@@ -346,6 +469,8 @@ def build_ass(
     title_text: str = "",
     title_subtitle: str = "",
     title_y: int = 360,
+    title_color: str = "blanco",
+    title_fade: bool = True,
     output_duration: float | None = None,
 ) -> str:
     keywords = keywords or set()
@@ -370,16 +495,19 @@ def build_ass(
             title_y=title_y,
             duration=duration_for_title,
             template=template,
+            title_color=title_color,
+            title_fade=title_fade,
         )
         extra_styles.extend(title_styles)
         events.extend(title_events)
+    cue_fade = r"\fad(60,40)" if title_fade else ""
     for cue in cues:
         start = format_ass_time(cue.start)
         end = format_ass_time(cue.end)
         base_text = _base_event_text(cue, template, keywords)
         events.append((
             1,
-            f"Dialogue: 1,{start},{end},Default,,0,0,0,,{{\\an2\\pos(540,{1920 - template.margin_v})}}{base_text}",
+            f"Dialogue: 1,{start},{end},Default,,0,0,0,,{{\\an2\\pos(540,{1920 - template.margin_v}){cue_fade}}}{base_text}",
         ))
         for index, word in enumerate(cue.words):
             w_start = max(cue.start, word.start)
@@ -442,6 +570,8 @@ def generate_subtitles(
     title_text: str = "",
     title_subtitle: str = "",
     title_y: int = 360,
+    title_color: str = "blanco",
+    title_fade: bool = True,
 ) -> SubtitleArtifacts:
     """Genera los archivos .ass y .srt para un clip en su línea de tiempo final."""
     template = SUBTITLE_TEMPLATES.get(template_key, SUBTITLE_TEMPLATES["moderno"])
@@ -463,6 +593,8 @@ def generate_subtitles(
             title_text=title_text,
             title_subtitle=title_subtitle,
             title_y=title_y,
+            title_color=title_color,
+            title_fade=title_fade,
             output_duration=output_duration,
         ),
         encoding="utf-8",

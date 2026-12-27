@@ -25,14 +25,27 @@ from database.db import Database
 from database.models import Clip, Job, JobCreateOptions
 from services.export_service import (
     FRAMING_CHOICES,
+    build_export_zip,
+    create_manual_clip,
     delete_export,
+    load_clip_subtitles_text,
     open_in_file_manager,
     regenerate_metadata_for_clip,
     render_preview,
+    reset_clip_subtitle_overrides,
+    save_clip_subtitle_overrides,
+    translate_clip_subtitles_with_ollama,
     update_clip_editor,
 )
 from services.job_queue import JobQueue
-from services.video_service import create_job, delete_job_everything, restart_analysis
+from services.video_service import (
+    cleanup_storage,
+    create_job,
+    delete_job_everything,
+    download_video_from_url,
+    restart_analysis,
+    storage_usage_summary,
+)
 from ui import renderers as R
 from ui.styles import CSS, FORCE_DARK_JS, build_theme
 
@@ -315,6 +328,15 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                                 file_types=["video", ".m4v", ".mts", ".mpg", ".mpeg", ".flv", ".wmv"],
                                 elem_id="ac-upload", height=230,
                             )
+                            with gr.Accordion("O importar desde URL (yt-dlp)", open=False):
+                                with gr.Row():
+                                    url_input = gr.Textbox(
+                                        label="URL del video (YouTube, etc.)",
+                                        placeholder="https://...",
+                                        scale=4,
+                                    )
+                                    url_btn = gr.Button("Descargar y preparar", scale=1, elem_classes=["ac-ghost"])
+                                url_msg = gr.HTML("")
                             upload_info_html = gr.HTML(R.empty_state(
                                 "📤", "Aún no has subido ningún video",
                                 "Arrastra un video aquí o haz clic para seleccionarlo. Al cargarlo se leerán su duración, "
@@ -459,6 +481,34 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                                 "El encuadre automático detecta rostros con OpenCV y, si no son fiables, usa fondo desenfocado "
                                 "para no perder contenido (ideal para gaming o tutoriales).</p>"
                             )
+                        with gr.Accordion("Editar o traducir texto de subtítulos", open=False):
+                            gr.HTML(
+                                '<p class="ac-hint">Corrige palabras mal transcritas o traduce los subtítulos de este clip '
+                                'sin alterar la transcripción original. Mantén el formato <code>ID | texto</code> en cada línea.</p>'
+                            )
+                            with gr.Row():
+                                sub_load_btn = gr.Button("Cargar texto actual", elem_classes=["ac-ghost"], size="sm")
+                                sub_reset_btn = gr.Button("Restaurar originales", elem_classes=["ac-ghost"], size="sm")
+                            sub_editor_box = gr.Textbox(
+                                label="Segmentos del clip (ID | texto)",
+                                lines=8,
+                                placeholder="Pulsa «Cargar texto actual» para editar los subtítulos de este clip…",
+                            )
+                            with gr.Row():
+                                sub_save_btn = gr.Button("Guardar subtítulos", elem_classes=["ac-primary"], size="sm")
+                                sub_lang_dd = gr.Dropdown(
+                                    choices=[(label, key) for key, label in LANGUAGES.items() if key != "auto"],
+                                    value="es", label="Traducir a", scale=1, container=False,
+                                )
+                                sub_translate_btn = gr.Button("Traducir con Ollama", elem_classes=["ac-ghost"], size="sm")
+                            sub_msg = gr.HTML("")
+                        with gr.Accordion("＋ Crear clip manual (sin IA)", open=False):
+                            with gr.Row():
+                                manual_start = gr.Number(label="Inicio (s)", minimum=0, precision=2, step=0.5, value=0.0)
+                                manual_end = gr.Number(label="Fin (s)", minimum=1, precision=2, step=0.5, value=30.0)
+                            manual_title = gr.Textbox(label="Título del nuevo clip", max_length=100, placeholder="Ej. Mejor momento del video")
+                            manual_add_btn = gr.Button("Añadir clip manual", elem_classes=["ac-ghost"])
+                            manual_msg = gr.HTML("")
 
             # =========================================================== EXPORTACIONES
             with gr.Tab("Exportaciones", id="exports"):
@@ -475,7 +525,9 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                     )
                     with gr.Row():
                         export_btn = gr.Button("Renderizar seleccionados", elem_classes=["ac-primary"], interactive=False)
+                        zip_btn = gr.Button("Descargar todo en ZIP", elem_classes=["ac-ghost"])
                         open_folder_btn = gr.Button("Abrir carpeta de exportación", elem_classes=["ac-ghost"])
+                    zip_file = gr.File(label="Paquete ZIP listo para descargar", file_count="single", interactive=False, visible=False)
                     gr.HTML(
                         '<p class="ac-hint">Al exportar se aplica a cada clip su plantilla, encuadre, zoom y recorte de silencios. '
                         "Los clips exportados quedan bloqueados para edición hasta que elimines su exportación.</p>"
@@ -516,6 +568,10 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                                      ("32768 tokens", "32768"), ("65536 tokens", "65536")],
                             value=str(settings.ollama_num_ctx), label="Ventana de contexto (num_ctx)",
                         )
+                        set_metadata_lang = gr.Dropdown(
+                            choices=[("Igual que el idioma del audio", "auto")] + [(label, key) for key, label in LANGUAGES.items() if key != "auto"],
+                            value=settings.metadata_language, label="Idioma de títulos, hooks y descripciones",
+                        )
                         test_ollama_btn = gr.Button("Probar conexión con Ollama", elem_classes=["ac-ghost"])
                     with gr.Column(elem_classes=["ac-card"], scale=1, min_width=320):
                         gr.HTML(
@@ -555,6 +611,30 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                         set_default_preset = gr.Dropdown(choices=R.preset_choices(), value=settings.default_preset, label="Preset por defecto para nuevos proyectos")
                         set_face_fps = gr.Slider(0.5, 6.0, value=settings.face_sample_fps, step=0.5, label="Muestreo para detección de rostros (fotogramas/s)")
                         set_silence_min = gr.Slider(0.4, 3.0, value=settings.silence_min_duration, step=0.1, label="Silencio mínimo para recortar (s)")
+                        with gr.Row():
+                            set_progress_bar = gr.Checkbox(label="Barra de progreso visual", value=settings.progress_bar)
+                            set_title_fade = gr.Checkbox(label="Animación fade (título y subtítulos)", value=settings.title_fade)
+                        with gr.Row():
+                            set_title_color = gr.Dropdown(choices=R.title_color_choices(), value=settings.title_color, label="Color del título")
+                            set_title_position = gr.Dropdown(
+                                choices=[("Automática (centrada)", "auto"), ("Alta (zona superior)", "alto"), ("Baja (más cerca del video)", "bajo")],
+                                value=settings.title_position, label="Posición vertical del título",
+                            )
+                        set_watermark_path = gr.Textbox(
+                            label="Logo / marca de agua (opcional, ruta PNG/JPG)",
+                            value=settings.watermark_path,
+                            placeholder="Ej. assets/logo.png (dejar vacío para no mostrar)",
+                        )
+                        with gr.Row():
+                            set_bg_music_path = gr.Textbox(
+                                label="Música de fondo opcional (ruta MP3/WAV/M4A)",
+                                value=settings.bg_music_path,
+                                placeholder="Ej. assets/musica.mp3 (con ducking automático bajo la voz)",
+                                scale=3,
+                            )
+                            set_bg_music_vol = gr.Slider(
+                                0.0, 0.6, value=settings.bg_music_volume, step=0.02, label="Volumen música", scale=1
+                            )
                     with gr.Column(elem_classes=["ac-card"], scale=1, min_width=320):
                         gr.HTML(
                             '<div class="ac-section-title"><div><div class="ac-kicker">Análisis</div>'
@@ -574,6 +654,16 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                 with gr.Row():
                     save_settings_btn = gr.Button("Guardar configuración", elem_classes=["ac-primary"])
                 settings_msg = gr.HTML("")
+                with gr.Column(elem_classes=["ac-card"]):
+                    gr.HTML(
+                        '<div class="ac-section-title"><div><div class="ac-kicker">Mantenimiento</div>'
+                        "<h3>Almacenamiento local</h3></div></div>"
+                    )
+                    storage_html = gr.HTML(R.render_storage_usage(storage_usage_summary()))
+                    with gr.Row():
+                        refresh_storage_btn = gr.Button("Actualizar uso", elem_classes=["ac-ghost"], size="sm")
+                        cleanup_storage_btn = gr.Button("Limpiar caché, temporales y previews", elem_classes=["ac-danger"], size="sm")
+                    storage_msg = gr.HTML("")
 
         # ------------------------------------------------------------------ timer
         timer = gr.Timer(value=1.2, active=True)
@@ -633,6 +723,27 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                 return R.message_html(f"No se pudo inspeccionar el video: {exc}", "err", title="Error inesperado.")
 
         video_file.change(fn=on_inspect, inputs=[video_file], outputs=[upload_info_html], show_progress="hidden")
+
+        def on_import_url(url):
+            try:
+                downloaded, real_title = download_video_from_url(url)
+                info = validate_video(str(downloaded), max_upload_mb=db.get_settings().max_upload_mb)
+                msg = R.message_html(
+                    f"Video descargado: {downloaded.name}" + (f" · Título detectado: {real_title}" if real_title else ""),
+                    "ok", title="Importación lista.",
+                )
+                return str(downloaded), (real_title or gr.skip()), R.render_video_info(info), msg
+            except AutoClipperError as exc:
+                return gr.skip(), gr.skip(), gr.skip(), R.message_html(str(exc), "err", title="No se pudo importar.")
+            except Exception as exc:
+                logger.exception("Error importando URL")
+                return gr.skip(), gr.skip(), gr.skip(), R.message_html(f"Error inesperado: {exc}", "err")
+
+        url_btn.click(
+            fn=on_import_url,
+            inputs=[url_input],
+            outputs=[video_file, video_title_input, upload_info_html, url_msg],
+        )
 
         def on_preset_change(preset):
             return R.render_preset_preview(preset or "general")
@@ -971,6 +1082,87 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
         regen_btn.click(fn=on_regen, inputs=[current_job, current_clip],
                         outputs=[edit_msg, edit_title, editor_info_html, editor_sig_state])
 
+        def on_add_manual_clip(job_id, start, end, title):
+            skips = tuple(gr.skip() for _ in range(len(EDITOR_FIELD_NAMES) + 1))
+            if not job_id:
+                return (R.message_html("Abre un proyecto primero.", "warn"), *skips)
+            try:
+                clip = create_manual_clip(db, job_id, start=float(start or 0.0), end=float(end or 0.0), title=title or "")
+            except AutoClipperError as exc:
+                return (R.message_html(str(exc), "err", title="No se pudo crear el clip manual."), *skips)
+            except Exception as exc:
+                logger.exception("Error creando clip manual")
+                return (R.message_html(f"Error inesperado: {exc}", "err"), *skips)
+            job = db.get_job(job_id)
+            clips = db.get_clips(job_id)
+            payload = _editor_view(job, clips, preferred=clip.id)
+            msg = R.message_html(
+                f"Clip manual «{clip.title}» añadido ({clip.start:.1f}–{clip.end:.1f}s). Ya puedes previsualizarlo o exportarlo.",
+                "ok", title="Clip manual creado.",
+            )
+            return (msg, *payload, _editor_sig(job, clips))
+
+        manual_add_btn.click(
+            fn=on_add_manual_clip,
+            inputs=[current_job, manual_start, manual_end, manual_title],
+            outputs=[manual_msg, *editor_field_outputs, editor_sig_state],
+            show_progress="hidden",
+        )
+
+        def on_load_subtitles(clip_id):
+            if not clip_id:
+                return gr.skip(), R.message_html("Selecciona un clip primero.", "warn")
+            try:
+                text = load_clip_subtitles_text(db, clip_id)
+                if not text:
+                    return "", R.message_html("No hay segmentos transcritos en el rango de este clip.", "info")
+                return text, R.message_html("Subtítulos cargados. Edita el texto manteniendo <code>ID | texto</code> y pulsa «Guardar subtítulos».", "info")
+            except AutoClipperError as exc:
+                return gr.skip(), R.message_html(str(exc), "err")
+
+        sub_load_btn.click(fn=on_load_subtitles, inputs=[current_clip], outputs=[sub_editor_box, sub_msg], show_progress="hidden")
+
+        def on_save_subtitles(clip_id, raw_text):
+            if not clip_id:
+                return R.message_html("Selecciona un clip primero.", "warn"), gr.skip()
+            try:
+                updated = save_clip_subtitle_overrides(db, clip_id, raw_text or "")
+            except AutoClipperError as exc:
+                return R.message_html(str(exc), "err", title="No se pudo guardar."), gr.skip()
+            count = len(updated.subtitle_overrides or {})
+            return (
+                R.message_html(f"Se guardaron {count} segmento(s) editado(s). Pulsa «Vista previa» para ver los cambios.", "ok", title="Subtítulos actualizados."),
+                None,
+            )
+
+        sub_save_btn.click(fn=on_save_subtitles, inputs=[current_clip, sub_editor_box], outputs=[sub_msg, preview_video], show_progress="hidden")
+
+        def on_reset_subtitles(clip_id):
+            if not clip_id:
+                return gr.skip(), R.message_html("Selecciona un clip primero.", "warn"), gr.skip()
+            try:
+                _updated, text = reset_clip_subtitle_overrides(db, clip_id)
+                return text, R.message_html("Subtítulos restaurados a la transcripción original.", "ok"), None
+            except AutoClipperError as exc:
+                return gr.skip(), R.message_html(str(exc), "err"), gr.skip()
+
+        sub_reset_btn.click(fn=on_reset_subtitles, inputs=[current_clip], outputs=[sub_editor_box, sub_msg, preview_video], show_progress="hidden")
+
+        def on_translate_subtitles(clip_id, target_lang):
+            if not clip_id:
+                return gr.skip(), R.message_html("Selecciona un clip primero.", "warn"), gr.skip()
+            try:
+                updated, text = translate_clip_subtitles_with_ollama(db, clip_id, target_lang or "es")
+                label = LANGUAGES.get(target_lang or "es", target_lang)
+                return text, R.message_html(f"Subtítulos traducidos a {label} ({len(updated.subtitle_overrides or {})} segmento(s)). Revisa el texto y pulsa «Vista previa».", "ok", title="Traducción lista."), None
+            except AutoClipperError as exc:
+                return gr.skip(), R.message_html(str(exc), "err", title="No se pudo traducir."), gr.skip()
+            except Exception as exc:
+                logger.exception("Error traduciendo subtítulos")
+                return gr.skip(), R.message_html(f"Error inesperado: {exc}", "err"), gr.skip()
+
+        sub_translate_btn.click(fn=on_translate_subtitles, inputs=[current_clip, sub_lang_dd], outputs=[sub_editor_box, sub_msg, preview_video])
+
         # ---- exportaciones
         def on_export(job_id, selected_ids, seen):
             skip = tuple(gr.skip() for _ in range(len(TICK_NAMES) + 1))
@@ -1040,6 +1232,24 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
 
         open_folder_btn.click(fn=on_open_folder, inputs=[current_job, exp_clip_dd], outputs=None, show_progress="hidden")
 
+        def on_build_zip(job_id):
+            if not job_id:
+                gr.Warning("Abre un proyecto primero.")
+                return gr.update(value=None, visible=False)
+            try:
+                zip_path = build_export_zip(db, job_id)
+            except AutoClipperError as exc:
+                gr.Warning(str(exc))
+                return gr.update(value=None, visible=False)
+            except Exception as exc:
+                logger.exception("Error generando ZIP")
+                gr.Warning(f"Error generando ZIP: {exc}")
+                return gr.update(value=None, visible=False)
+            gr.Info(f"Paquete ZIP creado: {zip_path.name}")
+            return gr.update(value=str(zip_path), visible=True)
+
+        zip_btn.click(fn=on_build_zip, inputs=[current_job], outputs=[zip_file])
+
         def on_delete_export(job_id, clip_id, seen):
             skip = tuple(gr.skip() for _ in range(len(TICK_NAMES) + 1))
             if not job_id or not clip_id:
@@ -1095,22 +1305,35 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
             set_ollama_url, set_ollama_model, set_ollama_timeout, set_ollama_temp, set_ollama_ctx,
             set_device, set_whisper_model, set_compute_type, set_export_quality, set_export_encoder,
             set_export_dir, set_default_preset, set_face_fps, set_silence_min, set_scene_detection,
-            set_heuristic_fallback, set_max_upload,
+            set_heuristic_fallback, set_max_upload, set_metadata_lang, set_progress_bar, set_title_fade,
+            set_title_color, set_title_position, set_watermark_path, set_bg_music_path, set_bg_music_vol,
         ]
 
         def on_save_settings(
             ollama_url, ollama_model, timeout, temperature, num_ctx, device, whisper_model, compute_type,
             export_quality, export_encoder, export_dir, default_preset, face_fps, silence_min,
-            scene_detection, heuristic_fallback, max_upload,
+            scene_detection, heuristic_fallback, max_upload, metadata_language="es", progress_bar=True,
+            title_fade=True, title_color="blanco", title_position="auto", watermark_path="",
+            bg_music_path="", bg_music_volume=0.14,
         ):
             skip_count = 10
             try:
+                clean_wm = (watermark_path or "").strip()
+                if clean_wm and not Path(clean_wm).expanduser().is_file():
+                    raise AutoClipperError(f"No se encontró el archivo de marca de agua: {clean_wm}")
+                clean_bgm = (bg_music_path or "").strip()
+                if clean_bgm and not Path(clean_bgm).expanduser().is_file():
+                    raise AutoClipperError(f"No se encontró el archivo de música de fondo: {clean_bgm}")
                 new_settings = AppSettings(
                     ollama_url=(ollama_url or "").strip(), ollama_model=(ollama_model or "").strip(),
                     ollama_timeout=int(timeout), ollama_temperature=float(temperature), ollama_num_ctx=int(num_ctx),
+                    metadata_language=metadata_language or "es",
                     device=device, whisper_model=whisper_model, whisper_compute_type=compute_type,
                     export_quality=export_quality, export_encoder=export_encoder, export_dir=(export_dir or "").strip(),
                     default_preset=default_preset, face_sample_fps=float(face_fps), silence_min_duration=float(silence_min),
+                    progress_bar=bool(progress_bar), title_fade=bool(title_fade), title_color=title_color or "blanco",
+                    title_position=title_position or "auto", watermark_path=clean_wm,
+                    bg_music_path=clean_bgm, bg_music_volume=float(bg_music_volume),
                     scene_detection=bool(scene_detection), allow_heuristic_fallback=bool(heuristic_fallback),
                     max_upload_mb=int(max_upload),
                 )
@@ -1162,6 +1385,22 @@ def build_ui(db: Database, queue: JobQueue) -> gr.Blocks:
                 quality_dd, ollama_model_dd, preset_dd, preset_preview_html,
             ],
         )
+
+        def on_refresh_storage():
+            return R.render_storage_usage(storage_usage_summary()), ""
+
+        refresh_storage_btn.click(fn=on_refresh_storage, inputs=None, outputs=[storage_html, storage_msg], show_progress="hidden")
+
+        def on_cleanup_storage():
+            from core.utils import format_bytes
+
+            freed, skipped = cleanup_storage(db)
+            note = f"Se liberaron {format_bytes(freed)} de caché, temporales y vistas previas."
+            if skipped:
+                note += f" Se omitieron {len(skipped)} elemento(s) en uso."
+            return R.render_storage_usage(storage_usage_summary()), R.message_html(note, "ok", title="Limpieza completada.")
+
+        cleanup_storage_btn.click(fn=on_cleanup_storage, inputs=None, outputs=[storage_html, storage_msg], show_progress="hidden")
 
         demo._ac_context = {"db": db, "queue": queue, "hw_box": hw_box}  # type: ignore[attr-defined]
     return demo

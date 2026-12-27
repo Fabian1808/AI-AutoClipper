@@ -16,12 +16,15 @@ from core.frame_planner import (
 from core.subtitle_generator import (
     TimedWord,
     apply_keep_ranges_to_words,
+    apply_subtitle_overrides,
     build_ass,
     build_cues,
     build_srt,
     compute_title_y,
+    format_clip_subtitles_for_editor,
     generate_subtitles,
     normalize_keyword_set,
+    parse_editor_subtitles,
     resolve_overlay_title,
     wrap_title_lines,
 )
@@ -373,3 +376,47 @@ def test_title_wrapping_resolution_and_ass_centering():
     # Capa activa no debe duplicar la caja oscura en BorderStyle=3.
     active_lines = [line for line in ass.splitlines() if line.startswith("Dialogue: 2,")]
     assert active_lines and all(r"\3a&HFF&\4a&HFF&" in line for line in active_lines)
+    # Por defecto incluye animación fade en título y subtítulos.
+    assert r"\fad(320,240)" in ass
+    assert r"\fad(60,40)" in ass
+
+    # Color y posición personalizables + opción sin fade.
+    assert compute_title_y("blur", 1920, 1080, "alto") == 210
+    assert compute_title_y("blur", 1920, 1080, "bajo") > compute_title_y("blur", 1920, 1080, "alto")
+    ass_plain = build_ass(
+        cues, template, title_text="Título", title_y=210, title_color="amarillo", title_fade=False, output_duration=5.0
+    )
+    assert "&H0066D1FF" in ass_plain
+    assert r"\fad(" not in ass_plain
+
+
+def test_subtitle_overrides_edit_preserve_timing_and_roundtrip_editor():
+    transcript = {
+        "segments": [
+            {
+                "id": 7,
+                "start": 1.0,
+                "end": 3.0,
+                "text": "sleeve grocery store",
+                "words": [
+                    {"start": 1.0, "end": 1.6, "word": "sleeve"},
+                    {"start": 1.6, "end": 2.3, "word": " grocery"},
+                    {"start": 2.3, "end": 3.0, "word": " store"},
+                ],
+            }
+        ]
+    }
+    text = format_clip_subtitles_for_editor(transcript, 0.5, 4.0)
+    assert text == "7 | sleeve grocery store"
+    parsed = parse_editor_subtitles("7 | leave grocery store\n\nlinea sin separador")
+    assert parsed == {"7": "leave grocery store"}
+    updated = apply_subtitle_overrides(transcript, parsed)
+    assert updated["segments"][0]["text"] == "leave grocery store"
+    # Mismo número de palabras -> conserva timestamps exactos.
+    assert [w["start"] for w in updated["segments"][0]["words"]] == [1.0, 1.6, 2.3]
+    assert transcript["segments"][0]["text"] == "sleeve grocery store"  # original intacto
+    # Distinto número de palabras -> redistribuye dentro del segmento.
+    updated_multi = apply_subtitle_overrides(transcript, {"7": "salir de esta tienda"})
+    assert len(updated_multi["segments"][0]["words"]) == 4
+    assert updated_multi["segments"][0]["words"][0]["start"] == 1.0
+    assert updated_multi["segments"][0]["words"][-1]["end"] == pytest.approx(3.0)

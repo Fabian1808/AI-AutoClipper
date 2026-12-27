@@ -94,6 +94,7 @@ class Clip(BaseModel):
     zoom: bool = False
     remove_silences: bool = True
     words_per_caption: int = 5
+    subtitle_overrides: dict[str, str] = Field(default_factory=dict)
 
     status: ClipStatus = "candidate"
     preview_path: str | None = None

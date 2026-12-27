@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
-from config import OUTPUT_HEIGHT, OUTPUT_WIDTH, QUALITY_PROFILES
+from config import OUTPUT_HEIGHT, OUTPUT_WIDTH, QUALITY_PROFILES, SUBTITLE_TEMPLATES
 from core.errors import JobCancelled, RenderingError
 from core.frame_planner import (
     EditPlan,
@@ -24,7 +24,13 @@ from core.frame_planner import (
     target_crop_width,
 )
 from core.moment_analyzer import collect_words
-from core.subtitle_generator import compute_title_y, generate_subtitles, resolve_overlay_title
+from core.subtitle_generator import (
+    apply_subtitle_overrides,
+    ass_color_to_rgb_hex,
+    compute_title_y,
+    generate_subtitles,
+    resolve_overlay_title,
+)
 from core.utils import clamp, format_seconds
 
 logger = logging.getLogger(__name__)
@@ -49,6 +55,14 @@ class RenderRequest(BaseModel):
     video_title: str = ""
     show_title: bool = True
     title_source: str = "video"
+    title_color: str = "blanco"
+    title_position: str = "auto"
+    title_fade: bool = True
+    progress_bar: bool = True
+    watermark_path: str = ""
+    bg_music_path: str = ""
+    bg_music_volume: float = 0.14
+    subtitle_overrides: dict[str, str] = Field(default_factory=dict)
     keywords: list[str] = Field(default_factory=list)
     template: str = "moderno"
     framing_mode: str = "auto"
@@ -139,6 +153,7 @@ def _build_filter_script(
     ass_path: Path,
     width: int,
     height: int,
+    use_bg_music: bool = False,
 ) -> tuple[str, float]:
     lines: list[str] = []
     seek_start = max(0.0, req.start - 0.75)
@@ -203,8 +218,48 @@ def _build_filter_script(
             f"d=1:s={width}x{height}:fps={OUTPUT_FPS}[vzoom]"
         )
         subtitle_input = "vzoom"
-    lines.append(f"[{subtitle_input}]ass=filename='{_escape_filter_path(ass_path)}'[vout]")
-    lines.append(f"[{abase}]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
+    lines.append(f"[{subtitle_input}]ass=filename='{_escape_filter_path(ass_path)}'[vsub]")
+    final_video = "vsub"
+
+    watermark = Path(req.watermark_path).expanduser() if (req.watermark_path or "").strip() else None
+    if watermark is not None and watermark.is_file():
+        wm_w = max(48, int(round(width * 0.14)))
+        margin = max(18, int(round(width * 0.035)))
+        lines.append(
+            f"movie=filename='{_escape_filter_path(watermark)}',"
+            f"scale={wm_w}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa=0.72[vwm]"
+        )
+        lines.append(f"[{final_video}][vwm]overlay=W-w-{margin}:{margin}[vwithwm]")
+        final_video = "vwithwm"
+
+    if req.progress_bar:
+        tpl = SUBTITLE_TEMPLATES.get(req.template, SUBTITLE_TEMPLATES["moderno"])
+        bar_color = ass_color_to_rgb_hex(tpl.accent)
+        bar_h = 10 if width >= 900 else 6
+        dur_safe = max(0.5, float(edit_plan.output_duration))
+        lines.append(f"[{final_video}]drawbox=x=0:y=ih-{bar_h}:w=iw:h={bar_h}:color=black@0.45:t=fill[vtrack]")
+        lines.append(
+            f"color=c={bar_color}@0.95:s={width}x{bar_h}:d={dur_safe:.3f}:r={OUTPUT_FPS}[vbar]"
+        )
+        lines.append(
+            f"[vtrack][vbar]overlay=x='-W*(1-min(t/{dur_safe:.3f}\\,1))':y=H-{bar_h}:shortest=1[vout]"
+        )
+    else:
+        lines.append(f"[{final_video}]null[vout]")
+
+    if use_bg_music:
+        dur_safe = max(0.5, float(edit_plan.output_duration))
+        vol = clamp(float(req.bg_music_volume), 0.0, 0.6)
+        fade_out_st = max(0.0, dur_safe - 0.8)
+        lines.append(f"[{abase}]asplit=2[avsc][avmix]")
+        lines.append(
+            f"[1:a]atrim=0:{dur_safe:.3f},asetpts=PTS-STARTPTS,volume={vol:.3f},"
+            f"afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_st:.3f}:d=0.8[amraw]"
+        )
+        lines.append("[amraw][avsc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=250[amduck]")
+        lines.append("[avmix][amduck]amix=inputs=2:duration=first:dropout_transition=0,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
+    else:
+        lines.append(f"[{abase}]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
     return ";\n".join(lines) + "\n", seek_start
 
 
@@ -382,10 +437,11 @@ def render_clip(
     overlay_title, overlay_subtitle = ("", "")
     if req.show_title:
         overlay_title, overlay_subtitle = resolve_overlay_title(req.video_title, req.title, req.title_source)
-    title_y = compute_title_y(framing_used, req.source_width, req.source_height)
+    effective_transcript = apply_subtitle_overrides(req.transcript, req.subtitle_overrides)
+    title_y = compute_title_y(framing_used, req.source_width, req.source_height, req.title_position)
     try:
         subtitle_info = generate_subtitles(
-            req.transcript,
+            effective_transcript,
             keep_ranges=edit_plan.keep_ranges,
             video_duration=req.video_duration,
             keywords=req.keywords,
@@ -396,14 +452,18 @@ def render_clip(
             title_text=overlay_title,
             title_subtitle=overlay_subtitle,
             title_y=title_y,
+            title_color=req.title_color,
+            title_fade=req.title_fade,
         )
     except ValueError as exc:
         raise RenderingError(str(exc)) from exc
 
     # ---------------------------------------------------------------- FFmpeg
+    bg_music_file = Path(req.bg_music_path).expanduser() if (req.bg_music_path or "").strip() else None
+    use_bg_music = bool(bg_music_file is not None and bg_music_file.is_file() and req.bg_music_volume > 0)
     filter_script, seek_start = _build_filter_script(
         req=req, edit_plan=edit_plan, plan=face_plan, framing_used=framing_used,
-        ass_path=ass_path, width=width, height=height,
+        ass_path=ass_path, width=width, height=height, use_bg_music=use_bg_music,
     )
     filter_path.write_text(filter_script, encoding="utf-8")
     planned = edit_plan.output_duration
@@ -417,11 +477,13 @@ def render_clip(
     last_error: Exception | None = None
     actual_duration = 0.0
     used_encoder = encoder
+    extra_inputs = ["-stream_loop", "-1", "-i", str(bg_music_file)] if use_bg_music and bg_music_file else []
     for attempt_index, attempt_encoder in enumerate(attempts):
         check_cancel()
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
             "-ss", f"{seek_start:.3f}", "-i", req.video_path,
+            *extra_inputs,
             "-filter_complex_script", str(filter_path),
             "-map", "[vout]", "-map", "[aout]",
             *_encoder_args(attempt_encoder, req.quality, req.preview),

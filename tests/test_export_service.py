@@ -413,3 +413,60 @@ def test_export_filename_is_descriptive_and_safe():
     assert " " not in name and "¡" not in name and "/" not in name
     no_title = Clip(id="abcdef123456", job_id="j", idx=0, start=0, end=10, title="!!!")
     assert _export_filename(no_title).startswith("01_clip_abcdef.mp4")
+
+
+@requires_ffmpeg
+def test_create_manual_clip_and_build_export_zip(db, env, sample_video, transcript_path):
+    import zipfile
+
+    job, _clips = insert_job_and_clips(db, sample_video, transcript_path)
+    manual = export_service.create_manual_clip(
+        db, job.id, start=0.3, end=6.1, title="Clip creado a mano",
+    )
+    assert manual.category == "manual"
+    assert manual.idx == 2
+    assert manual.title == "Clip creado a mano"
+    assert manual.duration >= 3.0
+
+    # Exportar el clip manual y empaquetarlo en ZIP junto con sidecars.
+    run_export(db, TaskContext(db=db, job_id=job.id), [manual.id])
+    zip_path = export_service.build_export_zip(db, job.id)
+    assert zip_path.is_file()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+    assert "manifest.json" in names
+    assert any(n.endswith(".mp4") for n in names)
+    assert any(n.endswith(".srt") for n in names)
+    assert any(n.endswith(".metadata.json") for n in names)
+    assert "transcript.json" in names
+
+
+@requires_ffmpeg
+def test_subtitle_overrides_and_bg_music_ducking_render(db, env, sample_video, transcript_path, tmp_path):
+    import subprocess
+
+    job, clips = insert_job_and_clips(db, sample_video, transcript_path)
+    clip = clips[0]
+    raw_text = export_service.load_clip_subtitles_text(db, clip.id)
+    assert "|" in raw_text
+    first_id = raw_text.splitlines()[0].split("|", 1)[0].strip()
+    saved = export_service.save_clip_subtitle_overrides(db, clip.id, f"{first_id} | PALABRAEDITADA")
+    assert saved.subtitle_overrides == {first_id: "PALABRAEDITADA"}
+
+    # Crear pista de música sintética de 3 s (se repite con -stream_loop).
+    bgm = tmp_path / "bgm.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=3", str(bgm)],
+        check=True,
+    )
+    settings = db.get_settings()
+    settings.bg_music_path = str(bgm)
+    settings.bg_music_volume = 0.15
+    db.save_settings(settings)
+
+    run_export(db, TaskContext(db=db, job_id=job.id), [clip.id])
+    exported = db.get_clip(clip.id)
+    assert exported.status == "exported"
+    assert Path(exported.output_path).is_file()
+    srt_text = Path(exported.srt_path).read_text(encoding="utf-8")
+    assert "PALABRAEDITADA" in srt_text

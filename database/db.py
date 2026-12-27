@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS clips (
     zoom INTEGER NOT NULL DEFAULT 0,
     remove_silences INTEGER NOT NULL DEFAULT 1,
     words_per_caption INTEGER NOT NULL DEFAULT 5,
+    subtitle_overrides TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'candidate',
     preview_path TEXT,
     output_path TEXT,
@@ -110,11 +111,11 @@ JOB_COLUMNS = {
 CLIP_COLUMNS = {
     "idx", "start", "end", "duration", "title", "description", "hook", "summary", "category", "keywords", "scores",
     "composite_score", "selected", "show_title", "title_source", "template", "framing_mode", "zoom", "remove_silences", "words_per_caption",
-    "status", "preview_path", "output_path", "srt_path", "thumbnail_path", "export_error", "updated_at",
+    "subtitle_overrides", "status", "preview_path", "output_path", "srt_path", "thumbnail_path", "export_error", "updated_at",
 }
 JSON_JOB_FIELDS = {"timings"}
 BOOL_JOB_FIELDS = {"has_audio", "use_scene_detection", "cancel_requested"}
-JSON_CLIP_FIELDS = {"keywords", "scores"}
+JSON_CLIP_FIELDS = {"keywords", "scores", "subtitle_overrides"}
 BOOL_CLIP_FIELDS = {"selected", "show_title", "zoom", "remove_silences"}
 
 
@@ -155,6 +156,7 @@ class Database:
                 {
                     "show_title": "INTEGER NOT NULL DEFAULT 1",
                     "title_source": "TEXT NOT NULL DEFAULT 'video'",
+                    "subtitle_overrides": "TEXT NOT NULL DEFAULT '{}'",
                 },
             )
 
@@ -305,8 +307,9 @@ class Database:
     def _clip_from_row(self, row: sqlite3.Row) -> Clip:
         data = dict(row)
         for key in JSON_CLIP_FIELDS:
+            default_empty = "[]" if key == "keywords" else "{}"
             try:
-                data[key] = json.loads(data.get(key) or ("[]" if key == "keywords" else "{}"))
+                data[key] = json.loads(data.get(key) or default_empty)
             except (TypeError, json.JSONDecodeError):
                 data[key] = [] if key == "keywords" else {}
         for key in BOOL_CLIP_FIELDS:

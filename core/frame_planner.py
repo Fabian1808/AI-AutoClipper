@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from config import MODELS_DIR
 from core.utils import clamp
 
 logger = logging.getLogger(__name__)
+YUNET_MODEL_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
 
 @dataclass
@@ -151,6 +153,35 @@ def _load_face_cascade():
         return None
 
 
+def _load_profile_cascade():
+    try:
+        path = cv2.data.haarcascades + "haarcascade_profileface.xml"
+        cascade = cv2.CascadeClassifier(path)
+        if cascade.empty():
+            return None
+        return cascade
+    except Exception as exc:  # pragma: no cover
+        logger.warning("No se pudo cargar el detector de perfil Haar: %s", exc)
+        return None
+
+
+def _load_yunet_detector(width: int, height: int):
+    if not YUNET_MODEL_PATH.is_file() or not hasattr(cv2, "FaceDetectorYN"):
+        return None
+    try:
+        return cv2.FaceDetectorYN.create(
+            str(YUNET_MODEL_PATH),
+            "",
+            (int(width), int(height)),
+            score_threshold=0.6,
+            nms_threshold=0.3,
+            top_k=10,
+        )
+    except Exception as exc:  # pragma: no cover
+        logger.warning("No se pudo inicializar YuNet (%s); se usará Haar Cascade.", exc)
+        return None
+
+
 def _detect_face_center_fraction(cascade, gray: np.ndarray) -> float | None:
     height, width = gray.shape[:2]
     min_side = max(24, int(min(width, height) * 0.12))
@@ -163,6 +194,41 @@ def _detect_face_center_fraction(cascade, gray: np.ndarray) -> float | None:
     best = max(faces, key=lambda box: (int(box[2]) * int(box[3]), -abs((box[0] + box[2] / 2) - width / 2)))
     x, _y, w, _h = best
     return clamp((x + w / 2) / max(1, width), 0.0, 1.0)
+
+
+def _detect_profile_center_fraction(profile_cascade, gray: np.ndarray) -> float | None:
+    if profile_cascade is None:
+        return None
+    height, width = gray.shape[:2]
+    min_side = max(24, int(min(width, height) * 0.12))
+    candidates: list[tuple[float, float]] = []
+    for flipped, image in ((False, gray), (True, cv2.flip(gray, 1))):
+        faces = profile_cascade.detectMultiScale(
+            image, scaleFactor=1.1, minNeighbors=5, minSize=(min_side, min_side), flags=cv2.CASCADE_SCALE_IMAGE
+        )
+        if faces is None or len(faces) == 0:
+            continue
+        for x, _y, w, h in faces:
+            cx = (x + w / 2) / max(1, width)
+            if flipped:
+                cx = 1.0 - cx
+            candidates.append((float(w * h), clamp(cx, 0.0, 1.0)))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (-item[0], abs(item[1] - 0.5)))
+    return candidates[0][1]
+
+
+def _detect_face_yunet_fraction(detector, frame: np.ndarray) -> float | None:
+    height, width = frame.shape[:2]
+    detector.setInputSize((int(width), int(height)))
+    _ok, faces = detector.detect(frame)
+    if faces is None or len(faces) == 0:
+        return None
+    # Cada fila de YuNet: [x, y, w, h, ..., score]. Priorizar área ponderada por confianza.
+    best = max(faces, key=lambda row: (float(row[2]) * float(row[3]) * float(row[-1])))
+    x, _y, w = float(best[0]), float(best[1]), float(best[2])
+    return clamp((x + w / 2.0) / max(1.0, float(width)), 0.0, 1.0)
 
 
 def plan_face_tracking(
@@ -178,19 +244,22 @@ def plan_face_tracking(
 ) -> FaceTrackPlan:
     """Detecta rostros en fotogramas muestreados y construye una trayectoria suavizada en x.
 
-    Usa un subproceso FFmpeg que entrega fotogramas reducidos (480 px de ancho) a
-    `sample_fps`, por lo que no carga el video completo en memoria.
+    Usa YuNet (OpenCV DNN) cuando está disponible el modelo ONNX en `storage/models/`,
+    y si no, Haar Cascade frontal + perfil. Muestrea fotogramas reducidos (480 px de ancho)
+    vía FFmpeg para no cargar el video completo en memoria.
     """
     crop_w = target_crop_width(source_width, source_height)
-    center_x = source_width / 2.0
-    cascade = _load_face_cascade()
-    if cascade is None:
+    target_w = 480
+    target_h = max(2, int(round(target_w * source_height / max(1, source_width) / 2)) * 2)
+    yunet = _load_yunet_detector(target_w, target_h)
+    cascade = None if yunet is not None else _load_face_cascade()
+    profile_cascade = None if yunet is not None else _load_profile_cascade()
+    detector_label = "YuNet" if yunet is not None else "Haar"
+    if yunet is None and cascade is None:
         return FaceTrackPlan(False, crop_w, reason="detector Haar no disponible")
     if crop_w >= source_width - 2:
         return FaceTrackPlan(False, crop_w, reason="el video ya es prácticamente vertical")
 
-    target_w = 480
-    target_h = max(2, int(round(target_w * source_height / max(1, source_width) / 2)) * 2)
     frame_bytes = target_w * target_h * 3
     raw_detections: list[tuple[float, float | None]] = []
     sample_fps = clamp(float(sample_fps), 0.5, 6.0)
@@ -232,8 +301,13 @@ def plan_face_tracking(
                 if len(buffer) < frame_bytes:
                     break
                 frame = np.frombuffer(buffer, dtype=np.uint8).reshape((target_h, target_w, 3))
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                fraction = _detect_face_center_fraction(cascade, gray)
+                if yunet is not None:
+                    fraction = _detect_face_yunet_fraction(yunet, frame)
+                else:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    fraction = _detect_face_center_fraction(cascade, gray)
+                    if fraction is None and profile_cascade is not None:
+                        fraction = _detect_profile_center_fraction(profile_cascade, gray)
                 center = None if fraction is None else fraction * source_width
                 out_time = clamp(cumulative_offset + sample_index / sample_fps, 0.0, max(0.0, output_duration))
                 raw_detections.append((out_time, center))
@@ -258,7 +332,7 @@ def plan_face_tracking(
     if detections < 2 or confidence < 0.30:
         return FaceTrackPlan(
             False, crop_w, detections=detections, samples=total, confidence=confidence,
-            reason=f"rostros insuficientes ({detections}/{total} muestras, {confidence:.0%})",
+            reason=f"rostros insuficientes con {detector_label} ({detections}/{total} muestras, {confidence:.0%})",
         )
 
     # Rellenar muestras sin detección (interpolación con la detección más cercana).
@@ -305,7 +379,7 @@ def plan_face_tracking(
     points = _simplify_points(points, tolerance=1.0)
     return FaceTrackPlan(
         True, crop_w, points=points, detections=detections, samples=total, confidence=round(confidence, 3),
-        reason=f"seguimiento facial con {detections}/{total} detecciones ({confidence:.0%})",
+        reason=f"seguimiento facial ({detector_label}) con {detections}/{total} detecciones ({confidence:.0%})",
     )
 
 

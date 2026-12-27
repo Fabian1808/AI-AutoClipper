@@ -199,3 +199,36 @@ def test_inspect_matches_validator(db, sample_video: Path):
     direct = validate_video(sample_video)
     assert info.duration_seconds == direct.duration_seconds
     assert info.width == direct.width
+
+
+def test_storage_usage_and_cleanup_respects_active_jobs(db, isolated_dirs, monkeypatch):
+    from database.models import Job
+
+    cache = isolated_dirs["base"] / "cache"
+    previews = isolated_dirs["base"] / "previews"
+    cache.mkdir(parents=True, exist_ok=True)
+    previews.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(video_service, "CACHE_DIR", cache)
+    monkeypatch.setattr(video_service, "TEMP_DIR", isolated_dirs["temp"])
+    monkeypatch.setattr(video_service, "PREVIEWS_DIR", previews)
+    monkeypatch.setattr(video_service, "UPLOADS_DIR", isolated_dirs["uploads"])
+    monkeypatch.setattr(video_service, "CLIPS_DIR", isolated_dirs["exports"])
+
+    active = db.insert_job(Job(
+        id="activejob01", video_hash="hash-active", signature="s1", filename="a.mp4",
+        stored_path="/tmp/a.mp4", status="analyzing",
+    ))
+    (isolated_dirs["temp"] / active.id).mkdir(parents=True, exist_ok=True)
+    (isolated_dirs["temp"] / active.id / "keep.bin").write_bytes(b"x" * 100)
+    (cache / "stale_hash").mkdir(parents=True, exist_ok=True)
+    (cache / "stale_hash" / "old.bin").write_bytes(b"y" * 250)
+
+    usage = video_service.storage_usage_summary()
+    assert usage["cache"] == 250
+    assert usage["temp"] == 100
+
+    freed, skipped = video_service.cleanup_storage(db)
+    assert freed == 250
+    assert any("activejob01" in s for s in skipped)
+    assert (isolated_dirs["temp"] / active.id / "keep.bin").exists()
+    assert not (cache / "stale_hash").exists()

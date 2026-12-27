@@ -9,6 +9,9 @@ import uuid
 from pathlib import Path
 
 from config import (
+    CACHE_DIR,
+    CLIPS_DIR,
+    MODELS_DIR,
     PRESETS,
     PREVIEWS_DIR,
     QUALITY_PROFILES,
@@ -200,6 +203,128 @@ def delete_job_everything(db: Database, job_id: str) -> None:
         Path(job.thumbnail_path).unlink(missing_ok=True)
     with db.connect() as conn:
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def storage_usage_summary() -> dict[str, int]:
+    """Devuelve el tamaño en bytes de cada subcarpeta gestionada en storage/."""
+    return {
+        "cache": _dir_size_bytes(CACHE_DIR),
+        "temp": _dir_size_bytes(TEMP_DIR),
+        "previews": _dir_size_bytes(PREVIEWS_DIR),
+        "uploads": _dir_size_bytes(UPLOADS_DIR),
+        "clips": _dir_size_bytes(CLIPS_DIR),
+        "models": _dir_size_bytes(MODELS_DIR),
+    }
+
+
+def cleanup_storage(db: Database, targets: tuple[str, ...] = ("cache", "temp", "previews")) -> tuple[int, list[str]]:
+    """Limpia caché, temporales y vistas previas sin tocar proyectos con tareas activas."""
+    active_jobs = [j for j in db.list_jobs(limit=500) if j.status in {"queued", "analyzing", "export_queued", "exporting"}]
+    active_ids = {j.id for j in active_jobs}
+    active_hashes = {j.video_hash for j in active_jobs}
+    freed = 0
+    skipped: list[str] = []
+    mapping = {
+        "cache": (CACHE_DIR, active_hashes),
+        "temp": (TEMP_DIR, active_ids),
+        "previews": (PREVIEWS_DIR, active_ids),
+    }
+    for name in targets:
+        pair = mapping.get(name)
+        if not pair:
+            continue
+        root, protected = pair
+        if not root.is_dir():
+            continue
+        for entry in list(root.iterdir()):
+            if entry.name == ".gitkeep":
+                continue
+            if entry.name in protected:
+                skipped.append(f"{name}/{entry.name}")
+                continue
+            try:
+                size = _dir_size_bytes(entry) if entry.is_dir() else entry.stat().st_size
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+                freed += size
+            except OSError:
+                skipped.append(f"{name}/{entry.name}")
+    return freed, skipped
+
+
+def download_video_from_url(url: str, *, timeout: int = 900) -> tuple[Path, str]:
+    """Descarga un video remoto con `yt-dlp` y devuelve (ruta_mp4, titulo_real)."""
+    import subprocess
+
+    clean_url = (url or "").strip()
+    if not clean_url.startswith(("http://", "https://")):
+        raise AutoClipperError("La URL debe empezar por http:// o https://.")
+    ytdlp = shutil.which("yt-dlp")
+    if not ytdlp:
+        raise AutoClipperError("`yt-dlp` no está instalado en el sistema. Instálalo para importar videos por URL.")
+
+    target_dir = TEMP_DIR / "downloads" / uuid.uuid4().hex[:10]
+    target_dir.mkdir(parents=True, exist_ok=True)
+    title = ""
+    try:
+        meta = subprocess.run(
+            [ytdlp, "--no-playlist", "--no-warnings", "--print", "%(title)s", "--", clean_url],
+            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        )
+        if meta.returncode == 0:
+            lines = [line.strip() for line in (meta.stdout or "").splitlines() if line.strip()]
+            if lines:
+                title = lines[0][:80]
+    except Exception:
+        logger.warning("No se pudo obtener el título con yt-dlp para %s", clean_url, exc_info=True)
+
+    output_template = str(target_dir / "%(id)s.%(ext)s")
+    cmd = [
+        ytdlp,
+        "--no-playlist",
+        "--no-warnings",
+        "-f",
+        "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        output_template,
+        "--",
+        clean_url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as exc:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise AutoClipperError("La descarga del video superó el tiempo máximo permitido.") from exc
+    if proc.returncode != 0:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        detail = (proc.stderr or proc.stdout or "sin detalle").strip()[:300]
+        raise AutoClipperError(f"yt-dlp no pudo descargar la URL: {detail}")
+    files = sorted(
+        (p for p in target_dir.iterdir() if p.is_file() and p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}),
+        key=lambda p: p.stat().st_size,
+        reverse=True,
+    )
+    if not files:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise AutoClipperError("La descarga finalizó pero no se encontró ningún archivo de video.")
+    return files[0], title
 
 
 def describe_video(info: VideoInfo) -> str:

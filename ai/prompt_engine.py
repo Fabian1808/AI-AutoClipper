@@ -115,6 +115,15 @@ def build_chunks(
     return chunks
 
 
+def _metadata_language_label(audio_language: str, metadata_language: str = "es") -> str:
+    chosen = (metadata_language or "es").lower()
+    if chosen == "auto":
+        chosen = (audio_language or "es").lower()
+    if chosen == "auto":
+        return "el mismo idioma que el audio"
+    return LANGUAGES.get(chosen, chosen)
+
+
 def build_analysis_prompts(
     chunk: TranscriptChunk,
     *,
@@ -126,8 +135,10 @@ def build_analysis_prompts(
     requested: int,
     audio_language: str,
     video_title: str = "",
+    metadata_language: str = "es",
 ) -> tuple[str, str]:
     language_label = LANGUAGES.get(audio_language, "Detección automática")
+    output_lang_label = _metadata_language_label(audio_language, metadata_language)
     duration_hint = (
         f"Entre {max(min_duration, preset.ideal_min):.0f} y {min(max_duration, preset.ideal_max):.0f} segundos "
         f"(objetivo ideal ≈ {min(max(preset.target_duration, min_duration), max_duration):.0f} s). "
@@ -144,7 +155,7 @@ def build_analysis_prompts(
 - Instrucción adicional del preset: {preset.extra_instructions}
 - Duración de cada clip: {duration_hint}
 - El usuario quiere {clip_count} clip(s) en total. Para este tramo, devuelve como máximo {requested} candidato(s) fuerte(s) (mínimo 1 si existe algún momento aprovechable).
-- Idioma del audio declarado: {language_label}. Escribe title, hook, description y summary en español; la transcripción puede estar en cualquier idioma.
+- Idioma del audio declarado: {language_label}. Escribe title, hook, description y summary en {output_lang_label}; la transcripción puede estar en cualquier idioma.
 
 ## Reglas obligatorias
 1. Usa EXCLUSIVAMENTE los timestamps reales que aparecen entre corchetes en la transcripción. No inventes tiempos ni contenido.
@@ -175,6 +186,7 @@ def build_metadata_prompts(
     duration: float,
     audio_language: str,
     video_title: str = "",
+    metadata_language: str = "es",
 ) -> tuple[str, str]:
     example = {
         "title": "Nuevo título atractivo y fiel",
@@ -182,12 +194,13 @@ def build_metadata_prompts(
         "hook": "Por qué este fragmento engancha.",
         "keywords": ["palabra clave", "concepto"],
     }
+    output_lang_label = _metadata_language_label(audio_language, metadata_language)
     context_title = f"- Video original: {video_title}\n" if video_title else ""
     user = f"""Regenera el título, la descripción, el gancho y las keywords de este clip vertical.
 
 {context_title}- Preset editorial: {preset.label}. {preset.prompt_focus}
 - Duración del clip: {duration:.1f} s.
-- Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe los metadatos en español.
+- Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe los metadatos en {output_lang_label}.
 - Título actual (puedes mejorarlo, no lo copies sin cambios): {current_title or '(sin título)'}
 
 Reglas:
@@ -210,13 +223,15 @@ def build_video_title_prompts(
     video_duration: float,
     audio_language: str,
     filename: str = "",
+    metadata_language: str = "es",
 ) -> tuple[str, str]:
     example = {"title": "Título breve y claro del video original"}
+    output_lang_label = _metadata_language_label(audio_language, metadata_language)
     file_hint = f"- Nombre del archivo: {filename}\n" if filename else ""
     user = f"""A partir de los extractos de la transcripción de un video largo, genera UN título corto, atractivo y fiel que resuma el tema o reto principal del video original completo (aparecerá centrado en la parte superior de todos los clips verticales).
 
 {file_hint}- Duración total del video: {video_duration:.1f} s.
-- Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe el título en español.
+- Idioma del audio: {LANGUAGES.get(audio_language, audio_language)}. Escribe el título en {output_lang_label}.
 
 Reglas:
 1. Máximo 55 caracteres (ideal 25-50) para que se lea de un vistazo centrado sobre el video vertical.
@@ -229,6 +244,38 @@ Reglas:
 {excerpt}
 """
     return SYSTEM_METADATA, user
+
+
+def build_translation_prompts(
+    *,
+    segments: list[tuple[str, str]],
+    target_language: str,
+) -> tuple[str, str]:
+    target_label = LANGUAGES.get(target_language, target_language)
+    example = {
+        "segments": [
+            {"id": seg_id, "text": f"Traducción natural al {target_label}"}
+            for seg_id, _text in segments[:1]
+        ]
+    }
+    lines = "\n".join(f"{seg_id} | {text}" for seg_id, text in segments)
+    system = (
+        "Eres traductor audiovisual especializado en subtítulos cortos para video vertical (TikTok, Reels, Shorts). "
+        "Mantienes exactamente los mismos IDs, un tono natural y frases concisas fieles al original. "
+        "Respondes EXCLUSIVAMENTE con un objeto JSON válido."
+    )
+    user = f"""Traduce cada segmento de subtítulos al idioma: {target_label}.
+
+Reglas:
+1. Devuelve exactamente los mismos `id` que recibes, en el mismo orden.
+2. Mantén la traducción concisa y natural para subtítulos en pantalla (sin notas ni corchetes).
+3. Responde SOLO con JSON en este formato:
+{json.dumps(example, ensure_ascii=False, indent=2)}
+
+## Segmentos (id | texto)
+{lines}
+"""
+    return system, user
 
 
 def requested_candidates_for_chunk(chunk: TranscriptChunk, clip_count: int, total_duration: float) -> int:
