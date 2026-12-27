@@ -75,12 +75,17 @@ def _download_root() -> Path:
 
 
 def _model_cached(model_size: str) -> bool:
-    repo = _download_root() / f"models--Systran--faster-whisper-{model_size}"
-    snapshots = repo / "snapshots"
-    try:
-        return snapshots.is_dir() and any(snapshots.iterdir())
-    except OSError:
-        return False
+    root = _download_root()
+    candidates = [root / f"models--Systran--faster-whisper-{model_size}"]
+    candidates.extend(sorted(root.glob(f"models--*--faster-whisper-{model_size}")))
+    for repo in candidates:
+        snapshots = repo / "snapshots"
+        try:
+            if snapshots.is_dir() and any(snapshots.iterdir()):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _load_model(model_size: str, device: str, compute_type: str):

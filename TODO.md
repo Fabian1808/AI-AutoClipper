@@ -4,9 +4,9 @@ Lista priorizada derivada de la auditoría del proyecto para futuras iteraciones
 
 ## Prioridad alta (calidad de clips y edición)
 - [x] **Mejorar detección y seguimiento facial:** **YuNet (`cv2.FaceDetectorYN`)** instalado y activo en `storage/models/face_detection_yunet_2023mar.onnx` (pasó de `11 %` con Haar a `60 %` en Clip 1 y `76 %` en Clip 2 en pruebas reales), con respaldo automático Haar frontal + perfil.
-- [ ] **Cambiar modelo de Ollama por defecto:** sustituir `qwen2.5-coder:7b-32k` (enfocado en código) por un modelo instructivo general (p. ej. `qwen2.5:7b-instruct`, `qwen3:8b` o `llama3.1:8b`) para mejorar redacción, tildes, `hook` y precisión de timestamps (requiere `ollama pull`).
+- [x] **Cambiar modelo de Ollama por defecto:** instalado `qwen2.5:7b-instruct` (~4.7 GB) y configurado en los ajustes locales de la instancia para mejorar redacción, tildes, `hook` y precisión de timestamps.
 - [x] **Consistencia de idioma y traducción de subtítulos:** ajuste `metadata_language` (`auto`, `es`, `en`, etc.) en Configuración/prompts y botón **Traducir con Ollama** por clip dentro del Editor de clips.
-- [ ] **Subir precisión de transcripción:** evaluar `large-v3-turbo` como opción recomendada en GPUs de 8 GB+ VRAM (como RTX 4060) para evitar errores de reconocimiento propios de `small` (requiere descarga de ~1.6 GB).
+- [x] **Subir precisión de transcripción:** descargado Faster-Whisper `large-v3-turbo` en `storage/models/whisper/` y configurado en los ajustes locales para aprovechar la RTX 4060 (8 GB VRAM).
 - [x] **Acabado editorial avanzado:**
   - [x] Animaciones de entrada/salida (fade) en título y subtítulos (`title_fade`).
   - [x] Barra de progreso visual inferior sincronizada con la duración (`progress_bar`).
