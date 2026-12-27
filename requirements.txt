@@ -11,14 +11,14 @@
 # Nota sobre OpenCV: las ruedas 5.1.0.95 publicadas en PyPI (la "extra" de scenedetect)
 # NO incluyen cv2.CascadeClassifier ni los haarcascades, así que el seguimiento facial
 # de `rostro`/`auto` nunca detectaba caras. La serie 4.14.0.94 sí los incluye y el
-# código está escrito para esa API; por eso ambas variantes quedan fijadas a 4.14.0.94.
+# código está escrito para esa API. scenedetect 0.7.4 requiere `opencv-python`, así que
+# solo se fija ese paquete (evitando conflicto con `opencv-python-headless`).
 gradio==6.34.0
 faster-whisper==1.2.1
 ctranslate2==4.9.5
 av==19.1.0
 numpy==2.5.5
 opencv-python==4.14.0.94
-opencv-python-headless==4.14.0.94
 scenedetect==0.7.4
 pydantic==2.14.4
 httpx==0.29.0

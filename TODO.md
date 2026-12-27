@@ -22,6 +22,6 @@ Lista priorizada derivada de la auditoría del proyecto para futuras iteraciones
 - [x] **Importación directa por URL:** acordeón **O importar desde URL (yt-dlp)** en Nuevo proyecto, conservando el título real del video.
 
 ## Prioridad baja (mantenibilidad y repositorio)
-- [ ] **Limpiar dependencias OpenCV en `requirements.lock.txt`:** revisar la convivencia de `opencv-python` y `opencv-python-headless` para evitar conflictos al reinstalar.
+- [x] **Limpiar dependencias OpenCV en `requirements.lock.txt`:** eliminado `opencv-python-headless==4.14.0.94` de `requirements.txt` y `requirements.lock.txt`, manteniendo únicamente `opencv-python==4.14.0.94` (requerido por `scenedetect 0.7.4`).
 - [x] **Configurar tooling y CI:** añadidos `pyproject.toml` (pytest + ruff) y `.github/workflows/ci.yml` para ejecutar pruebas en cada push/PR.
-- [ ] **Refrescar `credential.https://github.com.helper` local:** ejecutar `gh auth setup-git` si en terminal falla el helper antiguo de `/tmp/opencode/bin/gh`.
+- [x] **Refrescar `credential.https://github.com.helper` local:** ejecutado `gh auth setup-git` para apuntar al binario vigente de `gh` (`/usr/bin/gh`).

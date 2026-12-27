@@ -24,7 +24,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 ```
 
-> Nota: `opencv-python` y `opencv-python-headless` están fijados a `4.14.0.94` porque la serie `5.1.0.95` omite `cv2.CascadeClassifier` y los haarcascades.
+> Nota: `opencv-python` está fijado a `4.14.0.94` (requerido por `scenedetect 0.7.4`) porque la serie `5.1.0.95` omite `cv2.CascadeClassifier` y los haarcascades. Se omitió `opencv-python-headless` para evitar conflictos en `cv2/`.
 
 ## Uso
 ```bash
